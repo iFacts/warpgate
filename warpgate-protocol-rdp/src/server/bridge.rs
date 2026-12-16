@@ -114,6 +114,7 @@ pub(super) async fn connect_backend(
         admitted,
         (screen.width, screen.height),
         services.secret_backends.clone(),
+        None,
     );
     if let Some(recorder) = &recorder {
         recorder.track_logon_state(logon_state);

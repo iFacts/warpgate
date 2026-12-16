@@ -36,6 +36,7 @@ pub struct DesktopBackend {
 pub struct WebDesktopSession {
     core: WebSession<ServerMessage>,
     backend: OnceLock<DesktopBackend>,
+    drive: OnceLock<std::path::PathBuf>,
     /// Composited surface, kept so a viewer attaching mid-session gets a base image.
     /// Separate from the recorder's: that one must only see events it actually wrote.
     /// Holds the refinement scratch too, so encoding one region needs a single lock.
@@ -72,8 +73,18 @@ impl WebDesktopSession {
                 MAX_BUFFERED_INCREMENTAL,
             ),
             backend: OnceLock::new(),
+            drive: OnceLock::new(),
             framebuffer: Mutex::new((Framebuffer::default(), RefineScratch::default())),
         }
+    }
+
+    /// The folder redirected to the target as its shared drive, if this session has one.
+    pub fn drive_dir(&self) -> Option<&std::path::Path> {
+        self.drive.get().map(|path| path.as_path())
+    }
+
+    pub(crate) fn bind_drive(&self, path: std::path::PathBuf) {
+        let _ = self.drive.set(path);
     }
 
     pub fn bind_backend(&self, backend: DesktopBackend) {

@@ -37,6 +37,8 @@ use ironrdp_pdu::rdp::capability_sets::{
     MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
 };
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_rdpdr::Rdpdr;
+use ironrdp_rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed};
@@ -54,6 +56,7 @@ use crate::client::input::InputHold;
 use crate::client::kdc::KdcClient;
 use crate::clipboard::{Clipboard, ClipboardSink, TextClipboard};
 use crate::desktop_size::bound_desktop_size;
+use crate::drive::{LimitedDriveBackend, SharedDrive};
 
 type Framed = TokioFramed<tls::TargetTlsStream>;
 
@@ -84,6 +87,7 @@ impl ClipboardSink for ClientClipboardSink {
 }
 
 /// Connect to `options` and pump the session until it ends or is aborted.
+#[expect(clippy::too_many_arguments)]
 pub async fn run(
     options: TargetRdpOptions,
     (width, height): (u16, u16),
@@ -92,6 +96,7 @@ pub async fn run(
     mut abort_rx: UnboundedReceiver<()>,
     logon: LogonWatcher,
     secrets: Arc<dyn SecretResolver>,
+    drive: Option<SharedDrive>,
 ) -> Result<(), DesktopConnectionError> {
     event_tx
         .send(DesktopEvent::State(DesktopState::Connecting))
@@ -117,7 +122,7 @@ pub async fn run(
 
     let (connection_result, framed) = within_deadline(
         DESKTOP_HANDSHAKE_TIMEOUT,
-        Box::pin(connect(config, &options, clipboard.backend())),
+        Box::pin(connect(config, &options, clipboard.backend(), drive)),
     )
     .await?;
 
@@ -942,6 +947,7 @@ async fn connect(
     config: connector::Config,
     options: &TargetRdpOptions,
     clipboard: TextClipboard<ClientClipboardSink>,
+    drive: Option<SharedDrive>,
 ) -> Result<(ConnectionResult, Framed), DesktopConnectionError> {
     let server_name = options.host.clone();
     // Without a Kerberos config IronRDP runs CredSSP over NTLM only.
@@ -981,6 +987,19 @@ async fn connect(
     let mut connector = connector::ClientConnector::new(config, client_addr)
         .with_static_channel(drdynvc)
         .with_static_channel(CliprdrClient::new(Box::new(clipboard)));
+    if let Some(drive) = drive {
+        // The server only talks RDPDR to a client that also advertises rdpsnd (MS-RDPEFS
+        // Appendix A<1>). The native backend keeps every server path below `drive`.
+        connector = connector
+            .with_static_channel(Rdpsnd::new(Box::new(NoopRdpsndBackend)))
+            .with_static_channel(
+                Rdpdr::new(
+                    Box::new(LimitedDriveBackend::new(drive)),
+                    "warpgate".to_owned(),
+                )
+                .with_drives(Some(vec![(1, "Warpgate".to_owned())])),
+            );
+    }
 
     let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await

@@ -150,13 +150,43 @@ where
                 identity,
                 body.map(|b| serde_json::to_vec(&b))
                     .transpose()
-                    .context("serializing body for forwarding")?,
+                    .context("serializing body for forwarding")?
+                    .map(reqwest::Body::from),
             )
             .await?;
 
             Ok(R::reparse_forwarded_response(response).await?)
         }
         Owner::Local => serve_local().await,
+    }
+}
+
+/// [`proxy_or_serve`] for a raw request body, streamed to the owner unbuffered, and a raw
+/// response. For file transfers, which neither fit in memory nor are JSON.
+pub async fn proxy_or_serve_streaming<F, Fut>(
+    ctx: &AuthenticatedRequestContext,
+    req: &Request,
+    owner: Owner,
+    body: Body,
+    serve_local: F,
+) -> poem::Result<Response>
+where
+    F: FnOnce(Body) -> Fut,
+    Fut: Future<Output = poem::Result<Response>>,
+{
+    match owner {
+        Owner::Remote(remote) => {
+            forward_http_inner(
+                ctx.services(),
+                req,
+                &path_and_query(req),
+                remote,
+                ForwardIdentity::User(&ctx.auth),
+                Some(reqwest::Body::wrap_stream(body.into_bytes_stream())),
+            )
+            .await
+        }
+        Owner::Local => serve_local(body).await,
     }
 }
 
@@ -208,7 +238,7 @@ async fn forward_http_inner(
     path: &str,
     owner: RemoteNode,
     identity: ForwardIdentity<'_>,
-    body: Option<Vec<u8>>,
+    body: Option<reqwest::Body>,
 ) -> poem::Result<Response> {
     reject_second_hop(req)?;
 
