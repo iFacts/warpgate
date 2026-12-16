@@ -14,6 +14,7 @@ use warpgate_core::{
     AdmittedTarget, DesktopClientHandles, DesktopConnectionError, DesktopEvent, Services,
     TargetAuthorization,
 };
+use warpgate_db_entities::Parameters;
 use warpgate_db_entities::Target::TargetKind;
 use warpgate_web_clients_common::{
     ClientManager, register_provisional_web_client_session, run_web_client_lifecycle,
@@ -117,6 +118,37 @@ async fn run_session(
         },
     )
     .await;
+    if let Some(dir) = session.drive_dir() {
+        crate::drive::remove(dir).await;
+    }
+}
+
+/// Creates the session's shared drive when the parameter allows it.
+async fn shared_drive(
+    session: &WebDesktopSession,
+    services: &Services,
+) -> Option<warpgate_protocol_rdp::SharedDrive> {
+    match Parameters::Entity::get(&services.db).await {
+        Ok(parameters) if parameters.web_desktop_drive_enabled => {}
+        Ok(_) => return None,
+        Err(error) => {
+            warn!(%error, "Failed to read parameters; connecting without a shared drive");
+            return None;
+        }
+    }
+    match crate::drive::create(services, session.id()).await {
+        Ok(path) => {
+            session.bind_drive(path.clone());
+            Some(warpgate_protocol_rdp::SharedDrive {
+                path,
+                max_bytes: crate::drive::MAX_DRIVE_BYTES,
+            })
+        }
+        Err(error) => {
+            warn!(%error, "Failed to create the shared drive; connecting without it");
+            None
+        }
+    }
 }
 
 /// connect & start recording
@@ -141,12 +173,14 @@ async fn connect(
             )
         }
         TargetKind::Rdp => {
+            let drive = shared_drive(session, services).await;
             // Connect at the viewer's measured size when known, so the desktop fits the
             // browser from the first frame; the DVC resize path handles later changes.
             let handles = warpgate_protocol_rdp::connect(
                 admitted.narrow()?,
                 size.unwrap_or(warpgate_protocol_rdp::DEFAULT_SIZE),
                 services.secret_backends.clone(),
+                drive,
             );
             // The RDP helper only ever emits raw BGRA.
             (handles, true)

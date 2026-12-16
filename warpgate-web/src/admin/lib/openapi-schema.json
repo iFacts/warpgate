@@ -7526,6 +7526,9 @@
           "web_clients_enabled": {
             "type": "boolean"
           },
+          "web_desktop_drive_enabled": {
+            "type": "boolean"
+          },
           "post_quantum_only_clients": {
             "type": "array",
             "items": {
@@ -7642,6 +7645,7 @@
           "lp_preauth_timeout_seconds",
           "banner",
           "web_clients_enabled",
+          "web_desktop_drive_enabled",
           "post_quantum_only_clients",
           "post_quantum_only_targets",
           "post_quantum_only_services",
@@ -7808,6 +7812,9 @@
             "type": "string"
           },
           "web_clients_enabled": {
+            "type": "boolean"
+          },
+          "web_desktop_drive_enabled": {
             "type": "boolean"
           },
           "post_quantum_only_clients": {

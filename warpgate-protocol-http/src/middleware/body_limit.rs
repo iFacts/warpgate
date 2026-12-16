@@ -18,8 +18,23 @@ fn limits_its_own_body(method: &Method, path: &str) -> bool {
         Some(path) => warpgate_admin::api::SELF_LIMITED_ROUTES
             .iter()
             .any(|(route_method, route)| route_method == method && *route == path),
-        None => method == Method::POST && path == gitops_webhook::PATH,
+        None => {
+            (method == Method::POST && path == gitops_webhook::PATH)
+                || (method == Method::PUT && is_drive_upload(path))
+        }
     }
+}
+
+/// `/api/web-desktop/sessions/<id>/files/<name>`, which limits its own body.
+fn is_drive_upload(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/web-desktop/sessions/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(id), Some("files"), Some(name), None) if !id.is_empty() && !name.is_empty()
+    )
 }
 
 /// Immediately buffer and limit request body
@@ -92,6 +107,22 @@ mod tests {
                 .send()
                 .await;
             resp.assert_status(http::StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    #[test]
+    fn only_a_put_of_one_drive_file_is_self_limited() {
+        let upload = "/api/web-desktop/sessions/abc/files/setup.msi";
+        assert!(super::limits_its_own_body(&Method::PUT, upload));
+        assert!(!super::limits_its_own_body(&Method::POST, upload));
+        for path in [
+            "/api/web-desktop/sessions/abc/files",
+            "/api/web-desktop/sessions/abc/files/",
+            "/api/web-desktop/sessions/abc/files/a/b",
+            "/api/web-desktop/sessions//files/a",
+            "/api/web-desktop/sessions/abc/stream",
+        ] {
+            assert!(!super::limits_its_own_body(&Method::PUT, path), "{path}");
         }
     }
 

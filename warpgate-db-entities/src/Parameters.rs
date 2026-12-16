@@ -347,6 +347,8 @@ pub struct Model {
     pub record_scp: bool,
     /// Whether keystrokes are kept in desktop session recordings.
     pub record_desktop_keyboard_input: bool,
+    /// Whether browser RDP sessions get a shared drive for moving files to and from the target.
+    pub web_desktop_drive_enabled: bool,
     pub tutorial_dismissed: bool,
     pub login_protection_enabled: bool,
     pub login_protection_retention_seconds: i32,
@@ -707,6 +709,7 @@ mod tests {
             max_api_token_duration_seconds: None,
             record_scp: true,
             record_desktop_keyboard_input: true,
+            web_desktop_drive_enabled: false,
             admin_approval_timeout_seconds: None,
             admin_approval_grace_period_seconds: None,
             tutorial_dismissed: false,

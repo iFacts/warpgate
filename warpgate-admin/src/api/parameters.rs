@@ -175,6 +175,7 @@ struct ParameterValues {
     pub lp_preauth_timeout_seconds: i32,
     pub banner: String,
     pub web_clients_enabled: bool,
+    pub web_desktop_drive_enabled: bool,
     /// Protocols whose clients must use a post-quantum key exchange
     pub post_quantum_only_clients: Vec<Protocol>,
     /// Protocols whose targets must be reached with a post-quantum key exchange
@@ -253,6 +254,7 @@ impl ParameterValues {
             banner: parameters.banner.clone(),
             logo_etag: parameters.logo_etag(),
             web_clients_enabled: parameters.web_clients_enabled,
+            web_desktop_drive_enabled: parameters.web_desktop_drive_enabled,
             post_quantum_only_clients: post_quantum_policy.clients.iter().collect(),
             post_quantum_only_targets: post_quantum_policy
                 .targets
@@ -395,6 +397,7 @@ struct ParameterUpdate {
     pub lp_preauth_timeout_seconds: Option<i32>,
     pub banner: Option<String>,
     pub web_clients_enabled: Option<bool>,
+    pub web_desktop_drive_enabled: Option<bool>,
     pub post_quantum_only_clients: Option<Vec<Protocol>>,
     pub post_quantum_only_targets: Option<Vec<PostQuantumTargetProtocol>>,
     pub post_quantum_only_services: Option<Vec<PostQuantumService>>,
@@ -656,6 +659,7 @@ impl Api {
         parameters.lp_preauth_timeout_seconds = body.lp_preauth_timeout_seconds.map_or(NotSet, Set);
         parameters.banner = body.banner.clone().map_or(NotSet, Set);
         parameters.web_clients_enabled = body.web_clients_enabled.map_or(NotSet, Set);
+        parameters.web_desktop_drive_enabled = body.web_desktop_drive_enabled.map_or(NotSet, Set);
         parameters.post_quantum_only_clients = body
             .post_quantum_only_clients
             .as_ref()

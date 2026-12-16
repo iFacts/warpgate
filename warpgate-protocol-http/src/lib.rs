@@ -258,6 +258,13 @@ impl ProtocolServer for HTTPProtocolServer {
                     endpoint_auth(forward_ws_to_session_owner(desktop_web_client_ws_handler)),
                 )
                 .at(
+                    "/api/web-desktop/sessions/:session_id/files/:name",
+                    endpoint_auth(
+                        poem::get(api::web_desktop::download_drive_file)
+                            .put(api::web_desktop::upload_drive_file),
+                    ),
+                )
+                .at(
                     "",
                     EmbeddedFileEndpoint::<Assets>::new("src/gateway/index.html")
                         .with(cache_bust())

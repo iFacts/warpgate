@@ -97,6 +97,10 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
 
     install_database_logger(services.db.clone());
 
+    if let Err(error) = warpgate_web_desktop::drive::remove_orphaned(&services).await {
+        warn!(?error, "Failed to remove shared drives of ended sessions");
+    }
+
     // Runs even when the SSH listener is disabled so that the admin UI can
     // manage the keys and other protocols' features relying on them work.
     let keys_path = config.store.ssh.keys_path(params);
@@ -264,6 +268,10 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
                     _ => {
                         debug!("Database cleaned up, next in {:?}", interval);
                     }
+                }
+                // Also catches drives of sessions a crashed node left open, once they are reaped.
+                if let Err(error) = warpgate_web_desktop::drive::remove_orphaned(&services).await {
+                    warn!(?error, "Failed to remove shared drives of ended sessions");
                 }
                 tokio::time::sleep(interval).await;
             }

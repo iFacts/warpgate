@@ -38,6 +38,7 @@
         'showSessionMenu',
         'targetClickAction',
         'webClientsEnabled',
+        'webDesktopDriveEnabled',
     ]}
     bind:parameters
     onsaved={saveLogo}
@@ -81,6 +82,26 @@
                         </option>
                     </select>
                 </FormGroup>
+
+                <label
+                    for="webDesktopDriveEnabled"
+                    class="d-flex align-items-center mt-2"
+                >
+                    <Input
+                        id="webDesktopDriveEnabled"
+                        class="mb-0 me-2"
+                        type="switch"
+                        bind:checked={parameters.webDesktopDriveEnabled}
+                    />
+                    <div>Shared drive in the browser RDP client</div>
+                </label>
+                <HelpText>
+                    Each browser RDP session gets a private drive on this
+                    Warpgate node that the remote desktop sees as
+                    <b>Warpgate</b>. Users can upload files to it and download
+                    files the remote side saved there. Transfers are logged in
+                    the session log. The drive is deleted when the session ends.
+                </HelpText>
             {/if}
         </Section>
 

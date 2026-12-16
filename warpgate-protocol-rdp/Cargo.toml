@@ -19,6 +19,11 @@ ironrdp-egfx = "0.5"
 ironrdp-graphics = "0.11"
 ironrdp-input = "0.9"
 ironrdp-pdu = "0.11"
+ironrdp-rdpdr = "0.9"
+# 0.9.1 needs ironrdp-svc 0.10.1; the workspace vendors 0.10.0
+ironrdp-rdpdr-native = "=0.9.0"
+ironrdp-rdpsnd = "0.11"
+ironrdp-svc = "0.10"
 ironrdp-server = "0.14"
 ironrdp-session = "0.13"
 ironrdp-tokio = "0.12"
@@ -54,6 +59,7 @@ warpgate-tls = { path = "../warpgate-tls" }
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 warpgate-ca = { path = "../warpgate-ca" }
 

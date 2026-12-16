@@ -10,6 +10,7 @@
 mod client;
 mod clipboard;
 mod desktop_size;
+pub mod drive;
 mod server;
 mod session_handle;
 
@@ -28,6 +29,7 @@ use warpgate_core::{
 use warpgate_tls::TlsCertificateAndPrivateKey;
 
 use crate::client::LogonWatcher;
+pub use crate::drive::SharedDrive;
 
 pub const PROTOCOL_NAME: Protocol = Protocol::Rdp;
 
@@ -74,10 +76,13 @@ impl std::fmt::Debug for RdpProtocolServer {
 }
 
 /// Start an RDP client for a target and bridge it to normalised desktop streams.
+///
+/// `drive` is a local folder to redirect to the target as a shared drive.
 pub fn connect(
     admitted: AdmittedTarget<TargetRdpOptions>,
     size: (u16, u16),
     secrets: Arc<dyn SecretResolver>,
+    drive: Option<SharedDrive>,
 ) -> DesktopClientHandles {
     let target_session_id = admitted.id();
     let (user_info, target) = admitted.into_approved().into_parts();
@@ -113,6 +118,7 @@ pub fn connect(
                 abort_rx,
                 logon,
                 secrets,
+                drive,
             )
             .await
             {

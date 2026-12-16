@@ -1,5 +1,9 @@
 <script lang="ts">
-    import { faCompress, faExpand } from '@fortawesome/free-solid-svg-icons'
+    import {
+        faCompress,
+        faExpand,
+        faFolderOpen,
+    } from '@fortawesome/free-solid-svg-icons'
     import { Button } from '@sveltestrap/sveltestrap'
     import {
         applyDesktopFrame,
@@ -18,7 +22,13 @@
     import { onDestroy, onMount } from 'svelte'
     import Fa from 'svelte-fa'
     import { loadTheme } from 'theme'
-    import { api, ResponseError, type WebClientSessionInfo } from './lib/api'
+    import {
+        api,
+        type DriveFile,
+        ResponseError,
+        TargetKind,
+        type WebClientSessionInfo,
+    } from './lib/api'
     import {
         ReconnectingWebSocket,
         SocketState,
@@ -424,6 +434,65 @@
         clipboard.onPaste(e)
     }
 
+    // Shared drive: files here appear on the target as the "Warpgate" redirected drive.
+    // `null` while the session has none: the parameter is off, or it has not connected yet.
+    let driveFiles = $state<DriveFile[] | null>(null)
+    let driveOpen = $state(false)
+    let driveBusy = $state<string | null>(null)
+    let driveError = $state<string | null>(null)
+    const driveUrl = $derived(
+        `/@warpgate/api/web-desktop/sessions/${sessionId}/files`,
+    )
+
+    async function refreshDrive() {
+        if (!sessionId) {
+            return
+        }
+        try {
+            driveFiles = await api.listWebDesktopDriveFiles({ sessionId })
+        } catch (e) {
+            if (e instanceof ResponseError && e.response.status === 404) {
+                driveFiles = null
+            } else {
+                driveError = await stringifyError(e)
+            }
+        }
+    }
+
+    $effect(() => {
+        if (connected && sessionInfo?.targetKind === TargetKind.Rdp) {
+            refreshDrive()
+        }
+    })
+
+    async function uploadToDrive(e: Event) {
+        const input = e.currentTarget as HTMLInputElement
+        driveError = null
+        for (const file of Array.from(input.files ?? [])) {
+            driveBusy = file.name
+            const resp = await fetch(
+                `${driveUrl}/${encodeURIComponent(file.name)}`,
+                { method: 'PUT', body: file },
+            )
+            if (!resp.ok) {
+                driveError = `${file.name}: ${(await resp.text()) || resp.status}`
+            }
+        }
+        driveBusy = null
+        input.value = ''
+        await refreshDrive()
+    }
+
+    function formatSize(bytes: number): string {
+        const units = ['B', 'KB', 'MB', 'GB']
+        let i = 0
+        while (bytes >= 1024 && i < units.length - 1) {
+            bytes /= 1024
+            i++
+        }
+        return `${bytes.toFixed(i ? 1 : 0)} ${units[i]}`
+    }
+
     async function disconnect() {
         releaseHeldKeys()
         ws?.close()
@@ -541,6 +610,22 @@
                 />
             </div>
         {/if}
+        {#if driveFiles}
+            <button
+                type="button"
+                class="btn btn-link"
+                title="Shared drive"
+                aria-expanded={driveOpen}
+                onclick={() => {
+                    driveOpen = !driveOpen
+                    if (driveOpen) {
+                        refreshDrive()
+                    }
+                }}
+            >
+                <Fa icon={faFolderOpen} fw />
+            </button>
+        {/if}
         <button
             type="button"
             class="btn btn-link"
@@ -552,6 +637,53 @@
         <Button color="danger" size="sm" onclick={disconnect}>
             Disconnect
         </Button>
+
+        {#if driveOpen && driveFiles}
+            <!-- Floats over the desktop: taking layout space would resize the remote session. -->
+            <div class="drive-panel p-2 small shadow">
+                <p class="text-muted mb-2">
+                    Files here show up on the remote desktop under This PC as
+                    <b>Warpgate on warpgate</b>. They are deleted when the
+                    session ends.
+                </p>
+                <label class="btn btn-sm btn-primary mb-2">
+                    {driveBusy ? `Uploading ${driveBusy}…` : 'Upload files'}
+                    <input
+                        type="file"
+                        multiple
+                        hidden
+                        disabled={!!driveBusy}
+                        onchange={uploadToDrive}
+                    >
+                </label>
+                {#if driveError}
+                    <div class="text-danger mb-2">{driveError}</div>
+                {/if}
+                <ul class="list-unstyled mb-0">
+                    {#each driveFiles as file (file.name)}
+                        <li>
+                            <a
+                                href={`${driveUrl}/${encodeURIComponent(file.name)}`}
+                                download={file.name}
+                                >{file.name}</a
+                            >
+                            <span class="text-muted"
+                                >{formatSize(file.size)}</span
+                            >
+                        </li>
+                    {:else}
+                        <li class="text-muted">No files yet.</li>
+                    {/each}
+                </ul>
+                <button
+                    type="button"
+                    class="btn btn-link btn-sm px-0"
+                    onclick={refreshDrive}
+                >
+                    Refresh
+                </button>
+            </div>
+        {/if}
     </div>
 
     <div
@@ -583,6 +715,7 @@
     }
 
     .toolbar {
+        position: relative;
         flex-shrink: 0;
         margin: 10px;
         background: black;
@@ -591,6 +724,19 @@
 
     .canvas-area {
         overflow: auto;
+    }
+
+    .drive-panel {
+        position: absolute;
+        top: calc(100% + 6px);
+        right: 0;
+        z-index: 10;
+        width: 360px;
+        max-width: calc(100vw - 20px);
+        max-height: 50vh;
+        overflow: auto;
+        background: #111;
+        border-radius: 10px;
     }
 
     canvas {
