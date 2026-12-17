@@ -8,6 +8,7 @@ mod input;
 mod kdc;
 mod logon;
 mod tls;
+mod user;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -103,6 +104,7 @@ pub async fn run(
         .await
         .ok();
 
+    let options = user::for_user(options, &logon.username)?;
     let RdpTargetAuth::Password(auth) = &options.auth;
     // The viewer-supplied size is untrusted; bound it the same way the native viewer's is,
     // then make it a size the layout PDU accepts (even width), as the resize path does.
