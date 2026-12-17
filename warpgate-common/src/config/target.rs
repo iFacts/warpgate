@@ -518,6 +518,9 @@ pub struct TargetRdpOptions {
     #[schemars(range(min = 1))]
     pub port: u16,
 
+    /// `{user}` here and in the field of a `secret://` password reference stands for the
+    /// connecting user's Warpgate username up to any `@`, so one target logs every user on
+    /// with their own account.
     #[serde(default = "_default_username")]
     pub username: String,
 

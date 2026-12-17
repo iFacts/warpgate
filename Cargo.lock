@@ -11030,6 +11030,7 @@ dependencies = [
  "openssl",
  "reqwest",
  "rustls",
+ "serde_json",
  "tokio",
  "tokio-openssl",
  "tokio-rustls",

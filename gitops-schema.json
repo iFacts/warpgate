@@ -807,6 +807,7 @@
         },
         "username": {
           "default": "root",
+          "description": "`{user}` here and in the field of a `secret://` password reference stands for the\nconnecting user's Warpgate username up to any `@`, so one target logs every user on\nwith their own account.",
           "type": "string"
         },
         "verify_tls": {
