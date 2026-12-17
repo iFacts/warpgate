@@ -286,7 +286,9 @@ impl<M: Sheddable + From<SessionPhase>> WebSession<M> {
             tokio::time::sleep(DISCONNECT_GRACE).await;
             registry.remove_session(id).await;
         });
-        *self.disconnect_timer.lock().await = Some(timer);
+        if let Some(previous) = self.disconnect_timer.lock().await.replace(timer) {
+            previous.abort();
+        }
     }
 
     pub async fn cancel_disconnect_timer(&self) {
@@ -364,7 +366,9 @@ pub async fn run_web_client_lifecycle<S, M, O, E, Fut>(
         }
     };
     session.end(reason, message).await;
-    registry.remove_session(session.id()).await;
+    // Kept for the grace period, not removed: a session can fail before the browser that
+    // created it has attached, and that browser should still get the reason, not a 404.
+    session.start_disconnect_timer(registry).await;
 }
 
 async fn admit<M, O>(
