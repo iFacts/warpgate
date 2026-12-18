@@ -27,7 +27,7 @@ export function makeCommonSelectorUsername(opt: ConnectionOptions): string {
 
 export function protocolHost(
     opt: ConnectionOptions,
-    protocol: ProtocolID,
+    protocol: ProtocolID | 'mssql',
 ): string {
     const globalHost = opt.serverInfo?.externalHost ?? 'warpgate-host'
     const hosts = opt.serverInfo?.externalHosts
@@ -36,14 +36,14 @@ export function protocolHost(
 
 export function protocolPort(
     opt: ConnectionOptions,
-    protocol: ProtocolID,
+    protocol: ProtocolID | 'mssql',
 ): number | undefined {
     return opt.serverInfo?.ports[protocol]
 }
 
 export function protocolPortString(
     opt: ConnectionOptions,
-    protocol: ProtocolID,
+    protocol: ProtocolID | 'mssql',
 ): string {
     return (
         protocolPort(opt, protocol)?.toString() ?? `warpgate-${protocol}-port`
@@ -76,6 +76,25 @@ export function makeMySQLUsername(opt: ConnectionOptions): string {
         return `ticket-${opt.ticketSecret}`
     }
     return `${opt.username ?? 'username'}#${opt.targetName ?? 'target'}`
+}
+
+/** SQL Server clients separate host and port with a comma */
+export function makeSqlServerAddress(opt: ConnectionOptions): string {
+    return `${protocolHost(opt, 'mssql')},${protocolPortString(opt, 'mssql')}`
+}
+
+export function makeExampleSqlcmdCommand(opt: ConnectionOptions): string {
+    const args = [
+        'sqlcmd',
+        '-S',
+        makeSqlServerAddress(opt),
+        '-U',
+        makeMySQLUsername(opt),
+    ]
+    if (opt.targetDefaultDatabaseName?.trim()) {
+        args.push('-d', opt.targetDefaultDatabaseName.trim())
+    }
+    return shellEscape(args)
 }
 
 export function makeExampleMySQLCommand(opt: ConnectionOptions): string {

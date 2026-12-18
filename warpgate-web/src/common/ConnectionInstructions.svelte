@@ -19,11 +19,13 @@
         makeExamplePostgreSQLCommand,
         makeExamplePostgreSQLURI,
         makeExampleSCPCommand,
+        makeExampleSqlcmdCommand,
         makeExampleSSHCommand,
         makeKubeconfig,
         makeMySQLUsername,
         makeOidcKubeconfig,
         makePostgreSQLUsername,
+        makeSqlServerAddress,
         makeTargetURL,
         protocolHost,
         protocolPortString,
@@ -532,6 +534,33 @@
             loadCertificates()
         }}
     />
+{/if}
+
+{#if targetKind === TargetKind.MsSql}
+    {#if $serverInfo?.ports.mssql}
+        <CopyableTextArea
+            label="Server name (SSMS, Azure Data Studio, DBeaver, ...)"
+            value={makeSqlServerAddress(opts)}
+        />
+        <CopyableTextArea label="Login" value={makeMySQLUsername(opts)} />
+        <CopyableTextArea
+            label="Example sqlcmd command"
+            value={makeExampleSqlcmdCommand(opts)}
+        />
+        <Alert color="info" class="mt-3">
+            Choose <strong>SQL Server Authentication</strong> and log in with
+            your Warpgate password. Set encryption to
+            <strong>Mandatory</strong> (not Strict). If Warpgate's certificate
+            isn't trusted on your computer, also tick
+            <strong>Trust server certificate</strong>.
+        </Alert>
+    {:else}
+        <Alert color="info">
+            Open this target to use the query editor in your browser.
+            Connecting from your own SQL Server client isn't enabled on this
+            Warpgate.
+        </Alert>
+    {/if}
 {/if}
 
 {#if targetKind === TargetKind.Rdp}

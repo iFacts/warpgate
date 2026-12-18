@@ -1,0 +1,29 @@
+[package]
+name = "warpgate-web-sql"
+version = "0.32.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+futures.workspace = true
+poem.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tiberius = { version = "0.13", default-features = false, features = [
+    "tds80",
+    "rustls",
+    "time",
+] }
+time.workspace = true
+tokio.workspace = true
+tokio-util = { workspace = true, features = ["compat"] }
+tracing.workspace = true
+uuid.workspace = true
+warpgate-common = { path = "../warpgate-common" }
+warpgate-common-http = { path = "../warpgate-common-http" }
+warpgate-core = { path = "../warpgate-core" }
+warpgate-db-entities = { path = "../warpgate-db-entities" }
+warpgate-tls = { path = "../warpgate-tls" }
+warpgate-web-clients-common = { path = "../warpgate-web-clients-common" }

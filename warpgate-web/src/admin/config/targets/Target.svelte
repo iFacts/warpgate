@@ -160,6 +160,7 @@
                         {#if target.options.kind === 'Ssh' ||
                             target.options.kind === 'MySql' ||
                             target.options.kind === 'Postgres' ||
+                            target.options.kind === 'MsSql' ||
                             target.options.kind === 'Kubernetes'}
                             <Loadable promise={api.getUsers()}>
                                 {#snippet children(users)}
@@ -191,7 +192,8 @@
                                     : undefined}
                                 targetDefaultDatabaseName={target.options
                                     .kind === TargetKind.MySql ||
-                                target.options.kind === TargetKind.Postgres
+                                target.options.kind === TargetKind.Postgres ||
+                                target.options.kind === TargetKind.MsSql
                                     ? target.options.defaultDatabaseName
                                     : undefined}
                             />
@@ -219,6 +221,9 @@
                             {/if}
                             {#if target.options.kind === 'Postgres'}
                                 PostgreSQL target
+                            {/if}
+                            {#if target.options.kind === 'MsSql'}
+                                SQL Server target
                             {/if}
                             {#if target.options.kind === 'Ssh'}
                                 SSH target
@@ -371,7 +376,8 @@
                         {/if}
 
                         {#if target.options.kind === 'MySql' ||
-                            target.options.kind === 'Postgres'}
+                            target.options.kind === 'Postgres' ||
+                            target.options.kind === 'MsSql'}
                             <Section title="Connection" id="connection">
                                 <div class="row">
                                     <div class="col-8">
@@ -427,7 +433,9 @@
                                                     <option value="Password">
                                                         Password
                                                     </option>
-                                                    {#if $serverInfo?.runningOnEc2}
+                                                    {#if $serverInfo?.runningOnEc2 &&
+                                                        target.options.kind !==
+                                                            'MsSql'}
                                                         <option value="IamRole">
                                                             IAM Role
                                                         </option>
@@ -523,7 +531,8 @@
                         </Section>
 
                         {#if target.options.kind === 'MySql' ||
-                            target.options.kind === 'Postgres'}
+                            target.options.kind === 'Postgres' ||
+                            target.options.kind === 'MsSql'}
                             <Section id="advanced" title="Advanced">
                                 {#if target.options.kind === 'Postgres'}
                                     <FormGroup

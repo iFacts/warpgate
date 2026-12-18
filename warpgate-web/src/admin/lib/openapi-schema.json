@@ -8051,7 +8051,8 @@
           "MySql",
           "Postgres",
           "Kubernetes",
-          "Rdp"
+          "Rdp",
+          "MsSql"
         ]
       },
       "PostgresProtocolVersion": {
@@ -8070,7 +8071,8 @@
           "Postgres",
           "Kubernetes",
           "Vnc",
-          "Rdp"
+          "Rdp",
+          "MsSql"
         ]
       },
       "Provider": {
@@ -9497,6 +9499,39 @@
           }
         }
       },
+      "TargetMsSqlOptions": {
+        "type": "object",
+        "title": "TargetMsSqlOptions",
+        "required": [
+          "host",
+          "port",
+          "username",
+          "auth",
+          "tls"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 1.0
+          },
+          "username": {
+            "type": "string"
+          },
+          "auth": {
+            "$ref": "#/components/schemas/DatabaseTargetAuth"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/Tls"
+          },
+          "default_database_name": {
+            "type": "string"
+          }
+        }
+      },
       "TargetMySqlOptions": {
         "type": "object",
         "title": "TargetMySqlOptions",
@@ -9553,6 +9588,9 @@
           },
           {
             "$ref": "#/components/schemas/TargetOptions_TargetRdpOptions"
+          },
+          {
+            "$ref": "#/components/schemas/TargetOptions_TargetMsSqlOptions"
           }
         ],
         "discriminator": {
@@ -9564,7 +9602,8 @@
             "MySql": "#/components/schemas/TargetOptions_TargetMySqlOptions",
             "Postgres": "#/components/schemas/TargetOptions_TargetPostgresOptions",
             "Vnc": "#/components/schemas/TargetOptions_TargetVncOptions",
-            "Rdp": "#/components/schemas/TargetOptions_TargetRdpOptions"
+            "Rdp": "#/components/schemas/TargetOptions_TargetRdpOptions",
+            "MsSql": "#/components/schemas/TargetOptions_TargetMsSqlOptions"
           }
         }
       },
@@ -9609,6 +9648,28 @@
           },
           {
             "$ref": "#/components/schemas/TargetKubernetesOptions"
+          }
+        ]
+      },
+      "TargetOptions_TargetMsSqlOptions": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "MsSql"
+                ],
+                "example": "MsSql"
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/TargetMsSqlOptions"
           }
         ]
       },

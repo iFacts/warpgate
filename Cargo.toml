@@ -22,6 +22,7 @@ members = [
     "warpgate-protocol-kubernetes",
     "warpgate-protocol-mysql",
     "warpgate-protocol-postgres",
+    "warpgate-protocol-mssql",
     "warpgate-protocol-rdp",
     "warpgate-protocol-ssh",
     "warpgate-protocol-vnc",
@@ -31,6 +32,7 @@ members = [
     "warpgate-web-clients-common",
     "warpgate-web-desktop",
     "warpgate-web-ssh",
+    "warpgate-web-sql",
 ]
 # Vendored forks (path deps / patches). They are excluded from the workspace so
 # Cranky's deny lints don't apply to their upstream code. Each carries a PATCHES.md
@@ -45,6 +47,7 @@ exclude = [
     "vendor/ironrdp-server",
     "vendor/ironrdp-svc",
     "vendor/vnc-rs",
+    "vendor/tiberius",
 ]
 default-members = ["warpgate"]
 resolver = "2"
@@ -57,6 +60,7 @@ ironrdp-server = { path = "vendor/ironrdp-server" }
 ironrdp-svc = { path = "vendor/ironrdp-svc" }
 picky = { path = "vendor/picky" }
 sspi = { path = "vendor/sspi" }
+tiberius = { path = "vendor/tiberius" }
 vnc-rs = { path = "vendor/vnc-rs" }
 winscard = { path = "vendor/winscard" }
 

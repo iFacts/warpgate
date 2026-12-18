@@ -81,6 +81,21 @@
                         password: '',
                     },
                 },
+                MsSql: {
+                    kind: TargetKind.MsSql,
+                    host: '192.168.0.1',
+                    port: DEFAULT_PORTS.MsSql,
+                    tls: {
+                        mode: TlsMode.Required,
+                        // SQL Server ships a self-signed certificate by default
+                        verify: false,
+                    },
+                    username: 'sa',
+                    auth: {
+                        kind: 'Password' as const,
+                        password: '',
+                    },
+                },
                 Kubernetes: {
                     kind: TargetKind.Kubernetes,
                     clusterUrl: 'https://kubernetes.example.com:6443',

@@ -58,6 +58,7 @@ warpgate-db-entities = { path = "../warpgate-db-entities" }
 warpgate-gitops = { path = "../warpgate-gitops" }
 warpgate-protocol-http = { path = "../warpgate-protocol-http" }
 warpgate-protocol-kubernetes = { path = "../warpgate-protocol-kubernetes" }
+warpgate-protocol-mssql = { path = "../warpgate-protocol-mssql" }
 warpgate-protocol-mysql = { path = "../warpgate-protocol-mysql" }
 warpgate-protocol-postgres = { path = "../warpgate-protocol-postgres" }
 warpgate-protocol-rdp = { path = "../warpgate-protocol-rdp" }

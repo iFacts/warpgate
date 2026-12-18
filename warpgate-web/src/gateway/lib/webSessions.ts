@@ -17,6 +17,10 @@ export function openWebSshSession(targetId: string): void {
     maybeOpenInNewTab(`/web-ssh/start/${targetId}`)
 }
 
+export function openWebSqlSession(targetId: string): void {
+    maybeOpenInNewTab(`/web-sql/start/${targetId}`)
+}
+
 export function openWebDesktopSession(targetId: string): void {
     maybeOpenInNewTab(`/web-desktop/start/${targetId}`)
 }

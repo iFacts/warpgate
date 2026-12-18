@@ -27,6 +27,11 @@
             description: 'Expose access to a database server',
         },
         {
+            value: TargetKind.MsSql,
+            description:
+                'Expose a SQL Server database, with a query editor in the browser',
+        },
+        {
             value: TargetKind.Kubernetes,
             description:
                 'Expose Kubernetes API protocol for tools like kubectl',

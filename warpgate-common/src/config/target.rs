@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use warpgate_tls::{TlsCryptoLevel, TlsMode};
 
 use super::defaults::{
-    _default_empty_string, _default_empty_vec, _default_mysql_port,
+    _default_empty_string, _default_empty_vec, _default_mssql_port, _default_mysql_port,
     _default_postgres_idle_timeout_str, _default_postgres_port, _default_rdp_port,
     _default_ssh_ca_mount, _default_ssh_port, _default_username, _default_vnc_port,
 };
@@ -408,6 +408,29 @@ pub struct TargetPostgresOptions {
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
+pub struct TargetMsSqlOptions {
+    #[serde(default = "_default_empty_string")]
+    pub host: String,
+
+    #[serde(default = "_default_mssql_port")]
+    #[oai(validator(minimum(value = "1")))]
+    #[schemars(range(min = 1))]
+    pub port: u16,
+
+    #[serde(default = "_default_username")]
+    pub username: String,
+
+    #[serde(default)]
+    pub auth: DatabaseTargetAuth,
+
+    #[serde(default)]
+    pub tls: Tls,
+
+    #[serde(default)]
+    pub default_database_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq, Object, JsonSchema)]
 pub struct TargetVncOptions {
     #[serde(default = "_default_empty_string")]
     pub host: String,
@@ -667,6 +690,8 @@ pub enum TargetOptions {
     Vnc(TargetVncOptions),
     #[serde(rename = "rdp")]
     Rdp(TargetRdpOptions),
+    #[serde(rename = "mssql")]
+    MsSql(TargetMsSqlOptions),
 }
 
 impl TargetOptions {
@@ -683,7 +708,8 @@ impl TargetOptions {
             Self::Http(TargetHTTPOptions { tls, .. })
             | Self::Kubernetes(TargetKubernetesOptions { tls, .. })
             | Self::MySql(TargetMySqlOptions { tls, .. })
-            | Self::Postgres(TargetPostgresOptions { tls, .. }) => {
+            | Self::Postgres(TargetPostgresOptions { tls, .. })
+            | Self::MsSql(TargetMsSqlOptions { tls, .. }) => {
                 if required {
                     tls.crypto_level = TlsCryptoLevel::PostQuantumOnly;
                 }
@@ -722,6 +748,7 @@ impl TargetOptions {
             Self::Postgres(_) => Protocol::Postgres,
             Self::Vnc(_) => Protocol::Vnc,
             Self::Rdp(_) => Protocol::Rdp,
+            Self::MsSql(_) => Protocol::MsSql,
         }
     }
 
@@ -738,6 +765,7 @@ impl TargetOptions {
         match self {
             Self::MySql(options) => options.default_database_name.as_deref(),
             Self::Postgres(options) => options.default_database_name.as_deref(),
+            Self::MsSql(options) => options.default_database_name.as_deref(),
             _ => None,
         }
     }
@@ -817,6 +845,12 @@ impl TargetSecrets for TargetPostgresOptions {
     }
 }
 
+impl TargetSecrets for TargetMsSqlOptions {
+    fn secrets_mut(&mut self) -> Vec<&mut MaybeSecretRef> {
+        self.auth.secrets_mut()
+    }
+}
+
 impl TargetSecrets for TargetVncOptions {
     fn secrets_mut(&mut self) -> Vec<&mut MaybeSecretRef> {
         match &mut self.auth {
@@ -843,6 +877,7 @@ impl TargetSecrets for TargetOptions {
             Self::Postgres(o) => o.secrets_mut(),
             Self::Vnc(o) => o.secrets_mut(),
             Self::Rdp(o) => o.secrets_mut(),
+            Self::MsSql(o) => o.secrets_mut(),
         }
     }
 }
@@ -1114,6 +1149,7 @@ mod tests {
             Protocol::Postgres => options("postgres", json!({"host": "h"})),
             Protocol::Vnc => options("vnc", json!({"host": "h"})),
             Protocol::Rdp => options("rdp", json!({"host": "h"})),
+            Protocol::MsSql => options("mssql", json!({"host": "h"})),
         }
     }
 

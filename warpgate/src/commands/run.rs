@@ -20,6 +20,7 @@ use warpgate_core::logging::install_database_logger;
 use warpgate_core::{ListenerStatusRegistry, ProtocolServer, Services};
 use warpgate_protocol_http::HTTPProtocolServer;
 use warpgate_protocol_kubernetes::KubernetesProtocolServer;
+use warpgate_protocol_mssql::MsSqlProtocolServer;
 use warpgate_protocol_mysql::MySQLProtocolServer;
 use warpgate_protocol_postgres::PostgresProtocolServer;
 use warpgate_protocol_rdp::RdpProtocolServer;
@@ -244,6 +245,7 @@ pub async fn command(params: &GlobalParams, enable_admin_token: bool) -> Result<
         KubernetesProtocolServer,
         kubernetes
     ));
+    supervisors.push(tls_listener!("SQL Server", MsSqlProtocolServer, mssql));
     supervisors.push(tls_listener!("VNC", VncProtocolServer, vnc));
     supervisors.push(tls_listener!("RDP", RdpProtocolServer, rdp));
 

@@ -7,6 +7,7 @@
     } from '@fortawesome/free-regular-svg-icons'
     import {
         faArrowRight,
+        faDatabase,
         faDesktop,
         faEllipsisV,
         faStar,
@@ -65,7 +66,11 @@
         setOpenTargetsInNewTab,
         toggleFavoriteTarget,
     } from './lib/store'
-    import { openWebDesktopSession, openWebSshSession } from './lib/webSessions'
+    import {
+        openWebDesktopSession,
+        openWebSqlSession,
+        openWebSshSession,
+    } from './lib/webSessions'
 
     let instructionsTarget: TargetSnapshot | undefined = $state()
     // The target an in-browser session is being opened for. Opening one can
@@ -150,6 +155,8 @@
             target.kind === TargetKind.Rdp
         ) {
             return `/@warpgate/#/web-desktop/start/${target.id}`
+        } else if (target.kind === TargetKind.MsSql) {
+            return `/@warpgate/#/web-sql/start/${target.id}`
         }
     }
 
@@ -206,6 +213,15 @@
             } else {
                 return {
                     action: () => openWebDesktopSession(target.id),
+                    kind: 'open',
+                }
+            }
+        } else if (target.kind === TargetKind.MsSql) {
+            if (defaultConnectableTargetAction === 'instructions') {
+                return instructions()
+            } else {
+                return {
+                    action: () => openWebSqlSession(target.id),
                     kind: 'open',
                 }
             }
@@ -323,6 +339,10 @@
                 <Fa icon={faDesktop} fw />
                 Open desktop
             {/if}
+            {#if target.kind === TargetKind.MsSql}
+                <Fa icon={faDatabase} fw />
+                Open query editor
+            {/if}
         {/if}
     </div>
 {/snippet}
@@ -369,6 +389,17 @@
                     }}
                 >
                     Web desktop
+                </DropdownItem>
+            {/if}
+            {#if target.kind === TargetKind.MsSql && webClientsEnabled}
+                <DropdownItem
+                    onclick={e => {
+                        openWebSqlSession(target.id)
+                        e.preventDefault()
+                        e.stopPropagation()
+                    }}
+                >
+                    Query editor
                 </DropdownItem>
             {/if}
             <DropdownItem
@@ -533,7 +564,8 @@
                 targetKind={instructionsTarget.kind ?? TargetKind.Ssh}
                 targetDefaultDatabaseName={instructionsTarget.kind ===
                     TargetKind.MySql ||
-                instructionsTarget.kind === TargetKind.Postgres
+                instructionsTarget.kind === TargetKind.Postgres ||
+                instructionsTarget.kind === TargetKind.MsSql
                     ? instructionsTarget.defaultDatabaseName
                     : undefined}
             />

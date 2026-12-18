@@ -106,6 +106,24 @@ export const protocolInfo: Partial<Record<TargetKind, string>> = {
 * Web approval (browser link prompt)
 `,
 
+    [TargetKind.MsSql]: `
+## Warpgate ↔ target
+
+* Authenticates with a stored SQL Server login and password (SQL authentication).
+* The whole connection is encrypted (TDS 7.x with TLS). Targets that can't encrypt are refused.
+
+## Warpgate ↔ client
+
+* **In the browser:** open the target from the Warpgate target list to get a query editor. It uses the Warpgate web login, so web login MFA applies.
+* **Native clients** (SSMS, sqlcmd, DBeaver), when the SQL Server listener is enabled: SQL Server Authentication with \`user#target\` and the Warpgate password. Encryption must be Mandatory, not Strict.
+* Windows and Entra authentication aren't supported.
+
+## Supported Warpgate credentials
+
+* Password
+* Ticket
+`,
+
     [TargetKind.Kubernetes]: `
 ## Warpgate ↔ target
 

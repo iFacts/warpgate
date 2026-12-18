@@ -122,12 +122,13 @@ pub async fn authorize_web_client_target(
         ))
 }
 
-/// only the protocols that can be proxied through a web client (SSH, RDP, VNC)
+/// only the protocols that can be proxied through a web client (SSH, RDP, VNC, SQL Server)
 const fn web_client_protocol(options: &TargetOptions) -> Option<Protocol> {
     match options {
         TargetOptions::Ssh(_) => Some(Protocol::Ssh),
         TargetOptions::Vnc(_) => Some(Protocol::Vnc),
         TargetOptions::Rdp(_) => Some(Protocol::Rdp),
+        TargetOptions::MsSql(_) => Some(Protocol::MsSql),
         _ => None,
     }
 }

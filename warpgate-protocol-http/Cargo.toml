@@ -46,6 +46,7 @@ warpgate-tls = { path = "../warpgate-tls", default-features = false }
 warpgate-web = { path = "../warpgate-web", default-features = false }
 warpgate-web-clients-common = { path = "../warpgate-web-clients-common" }
 warpgate-web-desktop = { path = "../warpgate-web-desktop", default-features = false }
+warpgate-web-sql = { path = "../warpgate-web-sql", default-features = false }
 warpgate-web-ssh = { path = "../warpgate-web-ssh", default-features = false }
 
 [dev-dependencies]

@@ -1,0 +1,333 @@
+diff -ruN a/src/client/connection.rs b/src/client/connection.rs
+--- a/src/client/connection.rs	2026-12-18 13:23:44.141604193 +0100
++++ b/src/client/connection.rs	2026-12-18 13:23:44.146129114 +0100
+@@ -457,7 +457,15 @@
+         self.flush_sink().await?;
+         self.poisoned = false;
+ 
+-        TokenStream::new(self).flush_done_attention().await
++        // The server may first finish the cancelled request's own response
++        // message (e.g. a DONE with the error bit) and acknowledge the
++        // Attention in a message of its own, so read on across message ends
++        loop {
++            if let Some(done) = TokenStream::new(self).flush_done_attention().await? {
++                return Ok(done);
++            }
++            self.flushed = false;
++        }
+     }
+ 
+     /// Cleans the packet stream from previous use. It is important to use the
+@@ -1383,6 +1391,59 @@
+         assert!(conn.ensure_not_poisoned().is_ok());
+     }
+ 
++    /// Reads back a fixed byte script and swallows writes.
++    struct ScriptedIo(io::Cursor<Vec<u8>>);
++
++    impl AsyncRead for ScriptedIo {
++        fn poll_read(
++            self: Pin<&mut Self>,
++            _: &mut task::Context<'_>,
++            buf: &mut [u8],
++        ) -> Poll<io::Result<usize>> {
++            Poll::Ready(std::io::Read::read(&mut self.get_mut().0, buf))
++        }
++    }
++
++    impl AsyncWrite for ScriptedIo {
++        fn poll_write(
++            self: Pin<&mut Self>,
++            _: &mut task::Context<'_>,
++            buf: &[u8],
++        ) -> Poll<io::Result<usize>> {
++            Poll::Ready(Ok(buf.len()))
++        }
++
++        fn poll_flush(self: Pin<&mut Self>, _: &mut task::Context<'_>) -> Poll<io::Result<()>> {
++            Poll::Ready(Ok(()))
++        }
++
++        fn poll_close(self: Pin<&mut Self>, _: &mut task::Context<'_>) -> Poll<io::Result<()>> {
++            Poll::Ready(Ok(()))
++        }
++    }
++
++    /// One end-of-message tabular-result packet holding a single DONE token
++    fn done_message(status: u16) -> Vec<u8> {
++        let mut packet = vec![0x04, 0x01, 0x00, 21, 0, 0, 1, 0, 0xFD];
++        packet.extend_from_slice(&status.to_le_bytes());
++        packet.extend_from_slice(&[0; 10]); // CurCmd and the row count
++        packet
++    }
++
++    /// SQL Server ends the cancelled batch's own response first and
++    /// acknowledges the Attention in a message of its own (seen with a
++    /// cancelled `WAITFOR`). Stopping after the first message left the
++    /// acknowledgement to be misread as the next query's response.
++    #[tokio::test]
++    async fn cancel_request_reads_past_the_cancelled_requests_message() {
++        let mut script = done_message(0x0002); // DONE_ERROR
++        script.extend(done_message(0x0020)); // DONE_ATTN
++        let mut conn = connection_over(ScriptedIo(io::Cursor::new(script)), false);
++
++        let done = conn.cancel_request().await.expect("cancel succeeds");
++        assert!(done.is_attention());
++    }
++
+     #[tokio::test]
+     async fn cancel_request_rejects_poisoned_connection() {
+         let mut conn = poisoned_connection();
+diff -ruN a/src/client.rs b/src/client.rs
+--- a/src/client.rs	2026-12-18 13:23:44.141773682 +0100
++++ b/src/client.rs	2026-12-18 13:23:44.146290869 +0100
+@@ -294,6 +294,32 @@
+         Ok(result)
+     }
+ 
++    /// Like [`simple_query`], but the stream also yields every message and row
++    /// count in server order (see [`QueryStream::with_messages`]), including
++    /// those before the first result set, which `simple_query` skips. A batch
++    /// whose first statement fails still returns a stream: the error arrives
++    /// as a [`QueryItem::Message`] and ends the stream as an `Err`.
++    ///
++    /// [`simple_query`]: #method.simple_query
++    /// [`QueryItem::Message`]: crate::QueryItem::Message
++    pub async fn simple_query_with_messages<'a, 'b>(
++        &'a mut self,
++        query: impl Into<Cow<'b, str>>,
++    ) -> crate::Result<QueryStream<'a>>
++    where
++        'a: 'b,
++    {
++        self.connection.flush_stream().await?;
++
++        let req = BatchRequest::new(query, self.connection.context().transaction_descriptor());
++
++        let id = self.connection.context_mut().next_packet_id();
++        self.connection.send(PacketHeader::batch(id), req).await?;
++
++        let ts = TokenStream::new(&mut self.connection);
++        Ok(QueryStream::new(ts.try_unfold()).with_messages())
++    }
++
+     /// Execute a `BULK INSERT` statement, efficiently storing a large number of
+     /// rows to a specified table. Note: make sure the input row follows the same
+     /// schema as the table, otherwise calling `send()` will return an error.
+diff -ruN a/src/result.rs b/src/result.rs
+--- a/src/result.rs	2026-12-18 13:23:44.141912383 +0100
++++ b/src/result.rs	2026-12-18 13:23:44.147899528 +0100
+@@ -1,4 +1,4 @@
+-pub use crate::tds::stream::{CommandItem, QueryItem, ResultMetadata};
++pub use crate::tds::stream::{CommandItem, QueryItem, QueryMessage, ResultMetadata};
+ use crate::{
+     client::Connection,
+     error::Error,
+diff -ruN a/src/tds/codec/token/token_done.rs b/src/tds/codec/token/token_done.rs
+--- a/src/tds/codec/token/token_done.rs	2026-12-18 13:23:44.142783935 +0100
++++ b/src/tds/codec/token/token_done.rs	2026-12-18 13:23:44.147235748 +0100
+@@ -71,6 +71,10 @@
+         self.status.contains(DoneStatus::Attention)
+     }
+ 
++    pub(crate) fn has_count(&self) -> bool {
++        self.status.contains(DoneStatus::Count)
++    }
++
+     pub(crate) fn rows(&self) -> u64 {
+         // The row count is only meaningful when the DONE_COUNT status bit is
+         // set (MS-TDS §2.2.7.6); otherwise the field is not a valid count.
+diff -ruN a/src/tds/stream/query.rs b/src/tds/stream/query.rs
+--- a/src/tds/stream/query.rs	2026-12-18 13:23:44.143247517 +0100
++++ b/src/tds/stream/query.rs	2026-12-18 13:23:44.147696586 +0100
+@@ -92,6 +92,27 @@
+     token_stream: Peekable<BoxStream<'a, crate::Result<ReceivedToken>>>,
+     columns: Option<Arc<Vec<Column>>>,
+     result_set_index: Option<usize>,
++    messages: bool,
++}
++
++/// An INFO or ERROR message from the server (`PRINT`, `RAISERROR`, errors),
++/// yielded by a stream made with [`QueryStream::with_messages`].
++#[derive(Debug, Clone)]
++pub struct QueryMessage {
++    /// The message or error number
++    pub number: u32,
++    /// The state
++    pub state: u8,
++    /// The class (severity); above 10 for errors
++    pub class: u8,
++    /// The line in the batch or procedure
++    pub line: u32,
++    /// The procedure the message came from, if any
++    pub procedure: String,
++    /// The text
++    pub message: String,
++    /// `true` for an ERROR token, `false` for INFO
++    pub is_error: bool,
+ }
+ 
+ impl<'a> Debug for QueryStream<'a> {
+@@ -111,9 +132,19 @@
+             token_stream: token_stream.peekable(),
+             columns: None,
+             result_set_index: None,
++            messages: false,
+         }
+     }
+ 
++    /// Also yield [`QueryItem::Message`] for every INFO and ERROR token and
++    /// [`QueryItem::Done`] for every DONE token that carries a row count, in
++    /// the order the server sent them. The first error still ends the stream
++    /// as an `Err` once it is fully read.
++    pub fn with_messages(mut self) -> Self {
++        self.messages = true;
++        self
++    }
++
+     /// Moves the stream forward until having result metadata, stream end or an
+     /// error.
+     pub(crate) async fn forward_to_metadata(&mut self) -> crate::Result<()> {
+@@ -246,7 +277,7 @@
+         let s = self.try_filter_map(|item| async {
+             match item {
+                 QueryItem::Row(row) => Ok(Some(row)),
+-                QueryItem::Metadata(_) => Ok(None),
++                _ => Ok(None),
+             }
+         });
+ 
+@@ -292,6 +323,7 @@
+                 // a result set on the fly rather than discard a leading row.
+                 current.get_or_insert_with(Vec::new).push(row);
+             }
++            QueryItem::Message(_) | QueryItem::Done(_) => {}
+         }
+     }
+ 
+@@ -330,6 +362,11 @@
+     Row(Row),
+     /// Information of the upcoming row data.
+     Metadata(ResultMetadata),
++    /// An INFO or ERROR message. Only with [`QueryStream::with_messages`].
++    Message(QueryMessage),
++    /// A statement finished, with its row count. Only with
++    /// [`QueryStream::with_messages`].
++    Done(u64),
+ }
+ 
+ impl QueryItem {
+@@ -343,8 +380,8 @@
+     /// Returns a reference to the metadata, if the item is of a correct variant.
+     pub fn as_metadata(&self) -> Option<&ResultMetadata> {
+         match self {
+-            QueryItem::Row(_) => None,
+             QueryItem::Metadata(ref metadata) => Some(metadata),
++            _ => None,
+         }
+     }
+ 
+@@ -352,15 +389,15 @@
+     pub fn as_row(&self) -> Option<&Row> {
+         match self {
+             QueryItem::Row(ref row) => Some(row),
+-            QueryItem::Metadata(_) => None,
++            _ => None,
+         }
+     }
+ 
+     /// Returns the metadata, if the item is of a correct variant.
+     pub fn into_metadata(self) -> Option<ResultMetadata> {
+         match self {
+-            QueryItem::Row(_) => None,
+             QueryItem::Metadata(metadata) => Some(metadata),
++            _ => None,
+         }
+     }
+ 
+@@ -368,7 +405,7 @@
+     pub fn into_row(self) -> Option<Row> {
+         match self {
+             QueryItem::Row(row) => Some(row),
+-            QueryItem::Metadata(_) => None,
++            _ => None,
+         }
+     }
+ }
+@@ -423,6 +460,35 @@
+ 
+                     Poll::Ready(Some(Ok(QueryItem::Row(row))))
+                 }
++                ReceivedToken::Info(info) if this.messages => {
++                    Poll::Ready(Some(Ok(QueryItem::Message(QueryMessage {
++                        number: info.number,
++                        state: info.state,
++                        class: info.class,
++                        line: info.line,
++                        procedure: info.procedure,
++                        message: info.message,
++                        is_error: false,
++                    }))))
++                }
++                ReceivedToken::Error(error) if this.messages => {
++                    Poll::Ready(Some(Ok(QueryItem::Message(QueryMessage {
++                        number: error.code,
++                        state: error.state,
++                        class: error.class,
++                        line: error.line,
++                        procedure: error.procedure,
++                        message: error.message,
++                        is_error: true,
++                    }))))
++                }
++                ReceivedToken::Done(done)
++                | ReceivedToken::DoneInProc(done)
++                | ReceivedToken::DoneProc(done)
++                    if this.messages && done.has_count() =>
++                {
++                    Poll::Ready(Some(Ok(QueryItem::Done(done.rows()))))
++                }
+                 _ => continue,
+             };
+         }
+diff -ruN a/src/tds/stream/token.rs b/src/tds/stream/token.rs
+--- a/src/tds/stream/token.rs	2026-12-18 13:23:44.143268247 +0100
++++ b/src/tds/stream/token.rs	2026-12-18 13:23:44.147716233 +0100
+@@ -217,25 +217,24 @@
+     /// discarding every remaining token of the cancelled request until the
+     /// acknowledging DONE token (with the `DONE_ATTN` status bit set) is
+     /// received, per MS-TDS section 2.2.1.6. Returns that DONE token so the
+-    /// connection is left clean and ready for reuse.
+-    pub(crate) async fn flush_done_attention(self) -> crate::Result<TokenDone> {
++    /// connection is left clean and ready for reuse, or `None` if the current
++    /// message ended first: the acknowledgement then follows in the next one.
++    pub(crate) async fn flush_done_attention(self) -> crate::Result<Option<TokenDone>> {
+         let mut stream = self.try_unfold();
+ 
+         loop {
+-            match stream.try_next().await? {
+-                Some(ReceivedToken::Done(token))
+-                | Some(ReceivedToken::DoneProc(token))
+-                | Some(ReceivedToken::DoneInProc(token))
++            match stream.try_next().await {
++                Ok(Some(ReceivedToken::Done(token)))
++                | Ok(Some(ReceivedToken::DoneProc(token)))
++                | Ok(Some(ReceivedToken::DoneInProc(token)))
+                     if token.is_attention() =>
+                 {
+-                    return Ok(token);
+-                }
+-                Some(_) => (),
+-                None => {
+-                    return Err(crate::Error::Protocol(
+-                        "Never got a DONE token acknowledging the Attention signal.".into(),
+-                    ))
++                    return Ok(Some(token));
+                 }
++                Ok(Some(_)) => (),
++                // The end of the cancelled request's message; its errors are moot
++                Ok(None) | Err(Error::Server(_)) => return Ok(None),
++                Err(e) => return Err(e),
+             }
+         }
+     }
