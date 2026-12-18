@@ -1,11 +1,15 @@
 <script lang="ts">
     import 'core-js/actual/map/group-by'
 
-    import { faClipboard } from '@fortawesome/free-regular-svg-icons'
+    import {
+        faClipboard,
+        faStar as faStarOutline,
+    } from '@fortawesome/free-regular-svg-icons'
     import {
         faArrowRight,
         faDesktop,
         faEllipsisV,
+        faStar,
         faTerminal,
     } from '@fortawesome/free-solid-svg-icons'
     import {
@@ -26,7 +30,13 @@
     import EmptyState from 'common/EmptyState.svelte'
     import { stringifyError } from 'common/errors'
     import GettingStarted from 'common/GettingStarted.svelte'
-    import { orderForGroupedList, resolveGroup } from 'common/groups'
+    import {
+        FAVORITES_GROUP,
+        orderForGroupedList,
+        RECENT_GROUP,
+        type ResolvedGroup,
+        resolveGroup,
+    } from 'common/groups'
     import ItemList, {
         type Column,
         type LoadOptions,
@@ -41,14 +51,19 @@
         TargetKind,
         type TargetSnapshot,
     } from 'gateway/lib/api'
-    import { from, map, type Observable } from 'rxjs'
+    import { combineLatest, from, map, type Observable } from 'rxjs'
     import { get } from 'svelte/store'
     import Fa from 'svelte-fa'
     import {
+        favoriteTargets,
+        favoriteTargets$,
         openTargetsInNewTab,
         openTargetsInNewTabForced,
+        recentTargets,
+        recordRecentTarget,
         serverInfo,
         setOpenTargetsInNewTab,
+        toggleFavoriteTarget,
     } from './lib/store'
     import { openWebDesktopSession, openWebSshSession } from './lib/webSessions'
 
@@ -64,16 +79,44 @@
     )
     const webClientsEnabled = $derived($serverInfo?.webClientsEnabled ?? true)
 
+    // Targets lifted out of their own group, by ID. Set with each list it orders.
+    let sections = new Map<string, ResolvedGroup>()
+
     function loadTargets(
         options: LoadOptions,
     ): Observable<PaginatedResponse<TargetSnapshot>> {
-        return from(api.getTargets({ search: options.search })).pipe(
-            map(result => {
-                const items = orderForGroupedList(result, options.search, {
-                    groupId: t => t.group?.id,
-                    groupName: t => t.group?.name ?? '',
-                    name: t => t.name,
-                })
+        // Read once per load, so a click doesn't move the row under the pointer.
+        // A search ranks by relevance instead.
+        const recent = options.search ? [] : get(recentTargets)
+        // Starring a target re-sorts the loaded list without fetching it again
+        return combineLatest([
+            from(api.getTargets({ search: options.search })),
+            favoriteTargets$,
+        ]).pipe(
+            map(([result, favorites]) => {
+                const ordered = orderForGroupedList(
+                    [...result],
+                    options.search,
+                    {
+                        groupId: t => t.group?.id,
+                        groupName: t => t.group?.name ?? '',
+                        name: t => t.name,
+                    },
+                )
+                const starred = ordered.filter(t => favorites.includes(t.id))
+                const recentlyUsed = recent
+                    .map(id => ordered.find(t => t.id === id))
+                    .filter(t => t !== undefined)
+                    .filter(t => !favorites.includes(t.id))
+                sections = new Map([
+                    ...starred.map(t => [t.id, FAVORITES_GROUP] as const),
+                    ...recentlyUsed.map(t => [t.id, RECENT_GROUP] as const),
+                ])
+                const items = [
+                    ...starred,
+                    ...recentlyUsed,
+                    ...ordered.filter(t => !sections.has(t.id)),
+                ]
                 return { items, offset: 0, total: items.length }
             }),
         )
@@ -172,6 +215,7 @@
     }
 
     function selectTarget(target: TargetSnapshot) {
+        recordRecentTarget(target.id)
         defaultTargetAction(target).action()
     }
 
@@ -209,7 +253,7 @@
     }
 
     function groupInfoFromTarget(target: TargetSnapshot) {
-        return resolveGroup(target.group)
+        return sections.get(target.id) ?? resolveGroup(target.group)
     }
 
     const columns: Column<TargetSnapshot>[] = [
@@ -232,8 +276,24 @@
 </script>
 
 {#snippet nameCell(target: TargetSnapshot)}
+    {@const starred = $favoriteTargets.includes(target.id)}
     <div class="d-flex align-items-center gap-2">
         {target.name}
+        <button
+            type="button"
+            class="btn btn-link btn-sm p-0 favorite-toggle"
+            class:starred
+            aria-pressed={starred}
+            aria-label={`Favorite ${target.name}`}
+            title="Favorite"
+            onclick={e => {
+                e.preventDefault()
+                e.stopPropagation()
+                toggleFavoriteTarget(target.id)
+            }}
+        >
+            <Fa icon={starred ? faStar : faStarOutline} />
+        </button>
     </div>
     {#if target.description}
         <small class="d-block text-muted">
@@ -319,6 +379,17 @@
                 }}
             >
                 Connection instructions
+            </DropdownItem>
+            <DropdownItem
+                onclick={e => {
+                    toggleFavoriteTarget(target.id)
+                    e.preventDefault()
+                    e.stopPropagation()
+                }}
+            >
+                {$favoriteTargets.includes(target.id)
+                    ? 'Remove from favorites'
+                    : 'Add to favorites'}
             </DropdownItem>
             {#if canEditTargets}
                 <DropdownItem
@@ -501,5 +572,26 @@
         display: flex;
         align-items: center;
         cursor: pointer;
+    }
+
+    .favorite-toggle {
+        color: var(--bs-secondary-color);
+        line-height: 1;
+        opacity: 0;
+
+        &.starred {
+            color: var(--bs-warning);
+        }
+
+        &.starred,
+        &:focus-visible,
+        .target-item:hover & {
+            opacity: 1;
+        }
+
+        // Touch screens have no hover to reveal it
+        @media (hover: none) {
+            opacity: 1;
+        }
     }
 </style>
