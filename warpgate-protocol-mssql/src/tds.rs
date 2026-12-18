@@ -1,9 +1,6 @@
 //! The parts of TDS (MS-TDS) Warpgate has to read or write itself: packet
 //! framing, PRELOGIN, LOGIN7 and the tokens of a login response. Everything
 //! after login is relayed as-is.
-// shortcut: indexes into buffers whose bounds `Login7::parse` and the length
-// checks already proved; rewrite with `.get()` before proposing upstream
-#![allow(clippy::indexing_slicing)]
 
 use std::io;
 use std::pin::Pin;
@@ -21,6 +18,9 @@ pub const STATUS_EOM: u8 = 0x01;
 pub const HEADER_LEN: usize = 8;
 /// Packet size in force until LOGINACK negotiates another
 pub const DEFAULT_PACKET_SIZE: usize = 4096;
+/// Largest message [`read_message`] buffers, so a peer that never sends EOM
+/// can't grow it forever. Only login-phase messages go through it
+const MAX_MESSAGE_LEN: usize = 64 * 1024;
 
 pub const PRELOGIN_VERSION: u8 = 0x00;
 pub const PRELOGIN_ENCRYPTION: u8 = 0x01;
@@ -83,6 +83,9 @@ pub async fn read_message<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Option<
             .ok_or_else(|| invalid("EOF inside a TDS message"))?;
         last = packet.is_last();
         payload.extend_from_slice(&packet.payload);
+        if payload.len() > MAX_MESSAGE_LEN {
+            return Err(invalid("TDS message too large"));
+        }
     }
     Ok(Some((ty, payload)))
 }
@@ -126,11 +129,12 @@ pub fn parse_prelogin(data: &[u8]) -> io::Result<Vec<(u8, Vec<u8>)>> {
         if token == PRELOGIN_TERMINATOR {
             return Ok(options);
         }
-        let entry = data
-            .get(pos + 1..pos + 5)
+        let &[o0, o1, l0, l1] = data
+            .get(pos + 1..)
+            .and_then(<[u8]>::first_chunk)
             .ok_or_else(|| invalid("PRELOGIN truncated"))?;
-        let offset = u16::from_be_bytes([entry[0], entry[1]]) as usize;
-        let len = u16::from_be_bytes([entry[2], entry[3]]) as usize;
+        let offset = u16::from_be_bytes([o0, o1]) as usize;
+        let len = u16::from_be_bytes([l0, l1]) as usize;
         let value = data
             .get(offset..offset + len)
             .ok_or_else(|| invalid("PRELOGIN option out of bounds"))?;
@@ -192,12 +196,19 @@ pub struct Login7 {
     raw: Vec<u8>,
 }
 
-fn u16_at(b: &[u8], at: usize) -> usize {
-    u16::from_le_bytes([b[at], b[at + 1]]) as usize
+fn u16_at(b: &[u8], at: usize) -> Option<usize> {
+    Some(u16::from_le_bytes(*b.get(at..)?.first_chunk()?) as usize)
 }
 
-fn u32_at(b: &[u8], at: usize) -> usize {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize
+fn u32_at(b: &[u8], at: usize) -> Option<usize> {
+    Some(u32::from_le_bytes(*b.get(at..)?.first_chunk()?) as usize)
+}
+
+/// Overwrites `out` at `at`. Only called on bytes already written
+fn put(out: &mut [u8], at: usize, bytes: &[u8]) {
+    if let Some(dst) = out.get_mut(at..at + bytes.len()) {
+        dst.copy_from_slice(bytes);
+    }
 }
 
 fn utf16(s: &str) -> Vec<u8> {
@@ -209,7 +220,7 @@ fn from_utf16(b: &[u8]) -> String {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     String::from_utf16_lossy(&units)
 }
@@ -230,11 +241,8 @@ impl Login7 {
             return Err(invalid("LOGIN7 too short (TDS < 7.2?)"));
         }
         let this = Self { raw };
-        for i in 0..FIELDS.len() {
-            let (ib, len) = this.span(i);
-            if ib + len > this.raw.len() {
-                return Err(invalid("LOGIN7 field out of bounds"));
-            }
+        if (0..FIELDS.len()).any(|i| this.checked_field(i).is_none()) {
+            return Err(invalid("LOGIN7 field out of bounds"));
         }
         if this.feature_ext().is_none() && this.has_extension() {
             return Err(invalid("LOGIN7 FeatureExt out of bounds"));
@@ -242,15 +250,16 @@ impl Login7 {
         Ok(this)
     }
 
-    fn span(&self, field: usize) -> (usize, usize) {
-        let (at, chars) = FIELDS[field];
-        let len = u16_at(&self.raw, at + 2);
-        (u16_at(&self.raw, at), if chars { len * 2 } else { len })
+    fn checked_field(&self, field: usize) -> Option<&[u8]> {
+        let &(at, chars) = FIELDS.get(field)?;
+        let ib = u16_at(&self.raw, at)?;
+        let len = u16_at(&self.raw, at + 2)?;
+        self.raw.get(ib..ib + if chars { len * 2 } else { len })
     }
 
+    /// Empty only if out of bounds, which [`Self::parse`] ruled out
     fn field(&self, field: usize) -> &[u8] {
-        let (ib, len) = self.span(field);
-        &self.raw[ib..ib + len]
+        self.checked_field(field).unwrap_or_default()
     }
 
     pub fn username(&self) -> String {
@@ -267,7 +276,7 @@ impl Login7 {
 
     /// Windows/Kerberos login, which carries no password Warpgate can check
     pub fn uses_integrated_auth(&self) -> bool {
-        self.raw[25] & F_INT_SECURITY != 0 || !self.field(F_SSPI).is_empty()
+        self.raw.get(25).is_some_and(|f| f & F_INT_SECURITY != 0) || !self.field(F_SSPI).is_empty()
     }
 
     fn has_extension(&self) -> bool {
@@ -280,12 +289,12 @@ impl Login7 {
         if ext.len() != 4 {
             return None;
         }
-        let start = u32_at(ext, 0);
+        let start = u32_at(ext, 0)?;
         let mut pos = start;
         loop {
             match *self.raw.get(pos)? {
                 0xFF => return self.raw.get(start..=pos),
-                _ => pos += 5 + u32_at(self.raw.get(pos + 1..pos + 5)?, 0),
+                _ => pos += 5 + u32_at(&self.raw, pos + 1)?,
             }
         }
     }
@@ -299,7 +308,11 @@ impl Login7 {
         database: Option<&str>,
         server_name: &str,
     ) -> Vec<u8> {
-        let mut out = self.raw[..LOGIN7_FIXED_LEN].to_vec();
+        let mut out = self
+            .raw
+            .get(..LOGIN7_FIXED_LEN)
+            .unwrap_or_default()
+            .to_vec();
         let mut ext_slot = None;
         for (i, (at, chars)) in FIELDS.iter().enumerate() {
             let value = match i {
@@ -314,17 +327,17 @@ impl Login7 {
             }
             let len = if *chars { value.len() / 2 } else { value.len() };
             let ib = out.len() as u16;
-            out[*at..*at + 2].copy_from_slice(&ib.to_le_bytes());
-            out[*at + 2..*at + 4].copy_from_slice(&(len as u16).to_le_bytes());
+            put(&mut out, *at, &ib.to_le_bytes());
+            put(&mut out, *at + 2, &(len as u16).to_le_bytes());
             out.extend(value);
         }
         if let (Some(slot), Some(ext)) = (ext_slot, self.feature_ext()) {
             let start = out.len() as u32;
-            out[slot..slot + 4].copy_from_slice(&start.to_le_bytes());
+            put(&mut out, slot, &start.to_le_bytes());
             out.extend_from_slice(ext);
         }
         let total = out.len() as u32;
-        out[..4].copy_from_slice(&total.to_le_bytes());
+        put(&mut out, 0, &total.to_le_bytes());
         out
     }
 }
@@ -346,22 +359,22 @@ pub fn check_login_response(data: &[u8]) -> Result<(), String> {
     let mut pos = 0;
     let mut error = None;
     let truncated = || "truncated login response".to_owned();
-    while pos < data.len() {
-        let token = data[pos];
+    while let Some(&token) = data.get(pos) {
         pos += 1;
         match token {
             TOKEN_LOGINACK => return Ok(()),
             TOKEN_ERROR | TOKEN_INFO | TOKEN_ENVCHANGE | TOKEN_SSPI => {
-                let len = u16_at(data.get(..pos + 2).ok_or_else(truncated)?, pos);
+                let len = u16_at(data, pos).ok_or_else(truncated)?;
                 let body = data.get(pos + 2..pos + 2 + len).ok_or_else(truncated)?;
-                if token == TOKEN_ERROR && error.is_none() && body.len() >= 8 {
-                    let chars = u16_at(body, 6);
-                    error = body.get(8..8 + chars * 2).map(from_utf16);
+                if token == TOKEN_ERROR && error.is_none() {
+                    error = u16_at(body, 6)
+                        .and_then(|chars| body.get(8..8 + chars * 2))
+                        .map(from_utf16);
                 }
                 pos += 2 + len;
             }
             TOKEN_FEDAUTHINFO => {
-                pos += 4 + u32_at(data.get(..pos + 4).ok_or_else(truncated)?, pos);
+                pos += 4 + u32_at(data, pos).ok_or_else(truncated)?;
             }
             TOKEN_FEATUREEXTACK => loop {
                 match *data.get(pos).ok_or_else(truncated)? {
@@ -369,7 +382,7 @@ pub fn check_login_response(data: &[u8]) -> Result<(), String> {
                         pos += 1;
                         break;
                     }
-                    _ => pos += 5 + u32_at(data.get(..pos + 5).ok_or_else(truncated)?, pos + 1),
+                    _ => pos += 5 + u32_at(data, pos + 1).ok_or_else(truncated)?,
                 }
             },
             TOKEN_DONE | TOKEN_DONEPROC | TOKEN_DONEINPROC => pos += 12,
@@ -406,7 +419,7 @@ pub fn error_response(number: i32, class: u8, message: &str) -> Vec<u8> {
 
 /// Text of an SQL batch message: the ALL_HEADERS block, then UTF-16
 pub fn sql_batch_text(payload: &[u8]) -> Option<String> {
-    let headers = u32_at(payload.get(..4)?, 0);
+    let headers = u32_at(payload, 0)?;
     Some(from_utf16(payload.get(headers..)?))
 }
 
@@ -456,8 +469,8 @@ impl<S: AsyncRead + Unpin> AsyncRead for PreloginTlsWrapper<S> {
         if !this.handshaking {
             if !this.raw_prefix.is_empty() {
                 let n = this.raw_prefix.len().min(buf.remaining());
-                buf.put_slice(&this.raw_prefix[..n]);
-                this.raw_prefix.drain(..n);
+                let rest = this.raw_prefix.split_off(n);
+                buf.put_slice(&std::mem::replace(&mut this.raw_prefix, rest));
                 return Poll::Ready(Ok(()));
             }
             return Pin::new(&mut this.inner).poll_read(cx, buf);
@@ -465,7 +478,9 @@ impl<S: AsyncRead + Unpin> AsyncRead for PreloginTlsWrapper<S> {
         // Read packet by packet, never past the current one: what follows the
         // last handshake packet is already raw TLS
         while this.read_remaining == 0 {
-            let mut header = ReadBuf::new(&mut this.header[this.header_read..]);
+            // header_read < HEADER_LEN here: it resets once the header is full
+            let mut header =
+                ReadBuf::new(this.header.get_mut(this.header_read..).unwrap_or_default());
             ready!(Pin::new(&mut this.inner).poll_read(cx, &mut header))?;
             let n = header.filled().len();
             if n == 0 {
@@ -476,7 +491,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for PreloginTlsWrapper<S> {
             // raw. A TLS record, not a PRELOGIN packet, means the peer switched
             if this.header[0] != PKT_PRELOGIN {
                 this.handshaking = false;
-                this.raw_prefix = this.header[..this.header_read].to_vec();
+                this.raw_prefix = this
+                    .header
+                    .get(..this.header_read)
+                    .unwrap_or_default()
+                    .to_vec();
                 return Pin::new(this).poll_read(cx, buf);
             }
             if this.header_read == HEADER_LEN {
@@ -519,7 +538,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PreloginTlsWrapper<S> {
             this.write_buf.clear();
         }
         while this.out_pos < this.out.len() {
-            let n = ready!(Pin::new(&mut this.inner).poll_write(cx, &this.out[this.out_pos..]))?;
+            let rest = this.out.get(this.out_pos..).unwrap_or_default();
+            let n = ready!(Pin::new(&mut this.inner).poll_write(cx, rest))?;
             if n == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
@@ -536,7 +556,17 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PreloginTlsWrapper<S> {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)]
 mod tests {
+    use std::sync::Arc;
+
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName};
+    use tokio_rustls::rustls::{
+        ClientConfig, RootCertStore, ServerConfig, SupportedProtocolVersion, version,
+    };
+    use tokio_rustls::{TlsAcceptor, TlsConnector};
+    use warpgate_tls::TlsCryptoLevel;
+
     use super::*;
 
     /// A LOGIN7 as a client builds it, with a FeatureExt block at the end
@@ -596,7 +626,7 @@ mod tests {
         assert_eq!(rewritten.database(), "master");
         assert_eq!(rewritten.feature_ext(), login.feature_ext());
         assert_eq!(from_utf16(rewritten.field(3)), "sqlcmd");
-        assert_eq!(u32_at(&rewritten.raw, 0), rewritten.raw.len());
+        assert_eq!(u32_at(&rewritten.raw, 0), Some(rewritten.raw.len()));
     }
 
     #[test]
@@ -624,5 +654,99 @@ mod tests {
         assert_eq!(out.len(), 3 * HEADER_LEN + 10);
         assert_eq!(out[1], 0);
         assert_eq!(out[2 * 12 + 1], STATUS_EOM);
+    }
+
+    #[tokio::test]
+    async fn read_message_refuses_oversized_messages() {
+        let fits = encode_message(PKT_LOGIN7, &vec![0; MAX_MESSAGE_LEN], DEFAULT_PACKET_SIZE);
+        assert!(read_message(&mut fits.as_slice()).await.unwrap().is_some());
+        let too_big = encode_message(
+            PKT_LOGIN7,
+            &vec![0; MAX_MESSAGE_LEN + 1],
+            DEFAULT_PACKET_SIZE,
+        );
+        let err = read_message(&mut too_big.as_slice()).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    fn tls_pair(version: &'static SupportedProtocolVersion) -> (TlsAcceptor, TlsConnector) {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert_der = CertificateDer::from(cert.cert.der().to_vec());
+        let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+        let provider = TlsCryptoLevel::Normal.crypto_provider();
+        let server = ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der.clone()], key.into())
+            .unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(cert_der).unwrap();
+        let client = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (
+            TlsAcceptor::from(Arc::new(server)),
+            TlsConnector::from(Arc::new(client)),
+        )
+    }
+
+    async fn tls_through_wrappers(version: &'static SupportedProtocolVersion) {
+        let (acceptor, connector) = tls_pair(version);
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let server = async {
+            let mut tls = acceptor
+                .accept(PreloginTlsWrapper::new(server))
+                .await
+                .unwrap();
+            tls.get_mut().0.handshake_done();
+            let mut buf = [0; 4];
+            tls.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+            tls.write_all(b"pong").await.unwrap();
+            tls.flush().await.unwrap();
+        };
+        let client = async {
+            let name = ServerName::try_from("localhost").unwrap();
+            let mut tls = connector
+                .connect(name, PreloginTlsWrapper::new(client))
+                .await
+                .unwrap();
+            tls.get_mut().0.handshake_done();
+            tls.write_all(b"ping").await.unwrap();
+            tls.flush().await.unwrap();
+            let mut buf = [0; 4];
+            tls.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"pong");
+        };
+        tokio::join!(server, client);
+    }
+
+    #[tokio::test]
+    async fn prelogin_tls_wrapper_tls12() {
+        tls_through_wrappers(&version::TLS12).await;
+    }
+
+    #[tokio::test]
+    async fn prelogin_tls_wrapper_tls13() {
+        tls_through_wrappers(&version::TLS13).await;
+    }
+
+    #[tokio::test]
+    async fn prelogin_tls_wrapper_frames_client_hello() {
+        let (_, connector) = tls_pair(&version::TLS13);
+        let (client, mut server) = tokio::io::duplex(1 << 16);
+        let name = ServerName::try_from("localhost").unwrap();
+        let connect = connector.connect(name, PreloginTlsWrapper::new(client));
+        let message = tokio::select! {
+            m = read_message(&mut server) => m.unwrap(),
+            _ = connect => None,
+        };
+        let (ty, payload) = message.unwrap();
+        assert_eq!(ty, PKT_PRELOGIN);
+        assert_eq!(payload[0], 0x16); // TLS handshake record
+        assert_eq!(payload[5], 0x01); // ClientHello
     }
 }

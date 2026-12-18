@@ -42,7 +42,38 @@ export function toTsv(rows: (string | null)[][]): string {
 }
 
 export function toCsv(columns: string[], rows: (string | null)[][]): string {
-    const field = (v: string | null) =>
-        v === null ? '' : /[",\r\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v
+    // Excel runs a cell starting with = + - @ as a formula; a leading ' keeps it
+    // text. Numbers like -5 stay numbers
+    const defuse = (v: string) =>
+        /^[=+\-@\t\r]/.test(v) && Number.isNaN(Number(v)) ? `'${v}` : v
+    const field = (v: string | null) => {
+        if (v === null) {
+            return ''
+        }
+        v = defuse(v)
+        return /[",\r\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v
+    }
     return [columns, ...rows].map(row => row.map(field).join(',')).join('\r\n')
+}
+
+/** Whether a script may switch database: a `USE` outside strings, comments and [names] */
+export function mayChangeDatabase(sql: string): boolean {
+    const code = sql.replace(/'(?:[^']|'')*'|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
+    return /(^|[\s;])use\s/i.test(code)
+}
+
+/** Calls `onMove` with the pointer's offset from where `e` started until the button is released */
+export function trackDrag(
+    e: PointerEvent,
+    onMove: (dx: number, dy: number) => void,
+): void {
+    e.preventDefault()
+    e.stopPropagation()
+    const move = (m: PointerEvent) => onMove(m.clientX - e.clientX, m.clientY - e.clientY)
+    const up = () => {
+        window.removeEventListener('pointermove', move)
+        window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
 }

@@ -7,7 +7,7 @@ use tracing::info;
 use warpgate_common::helpers::username::fill_in_user;
 use warpgate_common::{DatabaseTargetAuth, SecretResolver, TargetMsSqlOptions};
 use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
-use warpgate_tls::configure_tls_connector;
+use warpgate_tls::{TlsMode, configure_tls_connector};
 
 use crate::error::MsSqlError;
 use crate::tds::{
@@ -48,6 +48,11 @@ async fn connect_unbounded(
         &mut auth.password,
         &admitted.user_info().username,
     )?;
+    // The connection is always encrypted (see below): refuse rather than
+    // silently ignore a target set to no TLS. The browser editor does the same
+    if target.tls.mode == TlsMode::Disabled {
+        return Err(MsSqlError::TlsDisabled);
+    }
     let mut stream = TcpStream::connect((target.host.as_str(), target.port)).await?;
     stream.set_nodelay(true)?;
 

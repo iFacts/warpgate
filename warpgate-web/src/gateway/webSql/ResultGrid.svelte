@@ -8,7 +8,7 @@
     } from '@sveltestrap/sveltestrap'
     import copyTextToClipboard from 'copy-text-to-clipboard'
     import Fa from 'svelte-fa'
-    import { type ResultSet, toCsv, toTsv } from './types'
+    import { type ResultSet, toCsv, toTsv, trackDrag } from './types'
 
     interface Props {
         set: ResultSet
@@ -87,6 +87,8 @@
         focus = { r: lastRow, c: lastColumn }
     }
 
+    // The grid checks this per row first, so a click only re-checks the cells
+    // of the rows whose selection changed
     function inRange(r: number, c: number) {
         return (
             !!range &&
@@ -132,19 +134,41 @@
     }
 
     function startResize(c: number, e: PointerEvent) {
-        e.preventDefault()
-        e.stopPropagation()
-        const startX = e.clientX
         const startWidth = widths[c] ?? 100
-        const move = (m: PointerEvent) => {
-            widths[c] = Math.max(40, startWidth + m.clientX - startX)
+        trackDrag(e, dx => (widths[c] = Math.max(40, startWidth + dx)))
+    }
+
+    /** The body's one click handler: per-cell handlers cost too much on big results */
+    function cellAt(e: MouseEvent): Cell | null {
+        const td = (e.target as HTMLElement).closest('td')
+        const tr = td?.parentElement
+        if (!td || !(tr instanceof HTMLTableRowElement)) {
+            return null
         }
-        const up = () => {
-            window.removeEventListener('pointermove', move)
-            window.removeEventListener('pointerup', up)
+        // Column 0 is the row number
+        return { r: tr.sectionRowIndex, c: td.cellIndex - 1 }
+    }
+
+    function onBodyClick(e: MouseEvent) {
+        const cell = cellAt(e)
+        if (!cell) {
+            return
         }
-        window.addEventListener('pointermove', move)
-        window.addEventListener('pointerup', up)
+        if (cell.c < 0) {
+            selectRow(cell.r, e)
+        } else {
+            select(cell.r, cell.c, e)
+        }
+    }
+
+    function onBodyDblclick(e: MouseEvent) {
+        const cell = cellAt(e)
+        if (cell && cell.c >= 0) {
+            viewing = {
+                column: set.columns[cell.c] ?? '',
+                value: set.rows[cell.r]?.[cell.c] ?? null,
+            }
+        }
     }
 </script>
 
@@ -200,23 +224,16 @@
                     {/each}
                 </tr>
             </thead>
-            <tbody>
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions (the grid's keys are on its wrapper) -->
+            <tbody onclick={onBodyClick} ondblclick={onBodyDblclick}>
                 {#each set.rows as row, r (r)}
+                    {@const rowSelected = inRange(r, range?.c1 ?? 0)}
                     <tr>
-                        <td
-                            class="row-number text-muted"
-                            onclick={e => selectRow(r, e)}>{r + 1}</td
-                        >
+                        <td class="row-number text-muted">{r + 1}</td>
                         {#each row as cell, c (c)}
                             <td
                                 class:null={cell === null}
-                                class:selected={inRange(r, c)}
-                                onclick={e => select(r, c, e)}
-                                ondblclick={() =>
-                                    (viewing = {
-                                        column: set.columns[c] ?? '',
-                                        value: cell,
-                                    })}
+                                class:selected={rowSelected && inRange(r, c)}
                             >
                                 {cell ?? 'NULL'}
                             </td>

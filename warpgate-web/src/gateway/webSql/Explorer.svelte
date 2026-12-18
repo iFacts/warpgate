@@ -18,14 +18,26 @@
 
     interface Props {
         query: RunQuery
+        /** A user query is running; the explorer's own wait behind it */
+        busy: boolean
         databases: string[]
         onRefreshDatabases: () => void
         onUseDatabase: (db: string) => void
         /** Put text in the editor, and run it if `run` */
         onScript: (sql: string, run: boolean) => void
     }
-    let { query, databases, onRefreshDatabases, onUseDatabase, onScript }: Props =
-        $props()
+    let {
+        query,
+        busy,
+        databases,
+        onRefreshDatabases,
+        onUseDatabase,
+        onScript,
+    }: Props = $props()
+
+    const loadingText = $derived(
+        busy ? 'Waiting for the running query…' : 'Loading…',
+    )
 
     type ObjectKind = 'table' | 'view' | 'procedure' | 'function'
     interface DbObject {
@@ -64,28 +76,60 @@
         `${quoteName(db)}.${quoteName(o.schema)}.${quoteName(o.name)}`
     const objectKey = (db: string, o: DbObject) => `${db}\u0000${o.schema}.${o.name}`
 
-    async function loadObjects(db: string) {
-        objects.set(db, 'loading')
-        const result = await query(`SELECT TABLE_SCHEMA, TABLE_NAME, CASE TABLE_TYPE WHEN 'VIEW' THEN 'view' ELSE 'table' END
+    /** The latest request per node. An older answer, or one for a node closed or
+     * refreshed meanwhile, is dropped so it can't re-open the node */
+    const requests = new Map<string, number>()
+    let lastRequest = 0
+
+    async function load<T>(
+        map: SvelteMap<string, T | 'loading'>,
+        key: string,
+        sql: string,
+        parse: (rows: (string | null)[][]) => T,
+    ): Promise<T | null> {
+        const id = ++lastRequest
+        requests.set(key, id)
+        map.set(key, 'loading')
+        const result = await query(sql)
+        if (requests.get(key) !== id || map.get(key) !== 'loading') {
+            return null
+        }
+        requests.delete(key)
+        const set = resultSets(result)[0]
+        if (!set) {
+            // Failed (e.g. no connection): closed again, so a click retries
+            map.delete(key)
+            return null
+        }
+        const value = parse(set.rows)
+        map.set(key, value)
+        return value
+    }
+
+    function loadObjects(db: string) {
+        return load(
+            objects,
+            db,
+            `SELECT TABLE_SCHEMA, TABLE_NAME, CASE TABLE_TYPE WHEN 'VIEW' THEN 'view' ELSE 'table' END
 FROM ${quoteName(db)}.INFORMATION_SCHEMA.TABLES
 UNION ALL
 SELECT ROUTINE_SCHEMA, ROUTINE_NAME, LOWER(ROUTINE_TYPE)
 FROM ${quoteName(db)}.INFORMATION_SCHEMA.ROUTINES
-ORDER BY 1, 2`)
-        objects.set(
-            db,
-            resultSets(result)[0]?.rows.map(([schema, name, kind]) => ({
-                schema: schema ?? '',
-                name: name ?? '',
-                kind: kind as ObjectKind,
-            })) ?? [],
+ORDER BY 1, 2`,
+            rows =>
+                rows.map(([schema, name, kind]) => ({
+                    schema: schema ?? '',
+                    name: name ?? '',
+                    kind: kind as ObjectKind,
+                })),
         )
     }
 
-    async function loadColumns(db: string, o: DbObject): Promise<Column[]> {
-        const key = objectKey(db, o)
-        columns.set(key, 'loading')
-        const result = await query(`SELECT COLUMN_NAME, DATA_TYPE
+    function loadColumns(db: string, o: DbObject): Promise<Column[] | null> {
+        return load(
+            columns,
+            objectKey(db, o),
+            `SELECT COLUMN_NAME, DATA_TYPE
     + CASE WHEN CHARACTER_MAXIMUM_LENGTH = -1 THEN '(max)'
         WHEN CHARACTER_MAXIMUM_LENGTH IS NOT NULL THEN '(' + CAST(CHARACTER_MAXIMUM_LENGTH AS varchar) + ')'
         WHEN DATA_TYPE IN ('decimal', 'numeric') THEN '(' + CAST(NUMERIC_PRECISION AS varchar) + ',' + CAST(NUMERIC_SCALE AS varchar) + ')'
@@ -93,20 +137,20 @@ ORDER BY 1, 2`)
     IS_NULLABLE
 FROM ${quoteName(db)}.INFORMATION_SCHEMA.COLUMNS
 WHERE TABLE_SCHEMA = ${quoteString(o.schema)} AND TABLE_NAME = ${quoteString(o.name)}
-ORDER BY ORDINAL_POSITION`)
-        const list =
-            resultSets(result)[0]?.rows.map(([name, type, nullable]) => ({
-                name: name ?? '',
-                type: type ?? '',
-                nullable: nullable === 'YES',
-            })) ?? []
-        columns.set(key, list)
-        return list
+ORDER BY ORDINAL_POSITION`,
+            rows =>
+                rows.map(([name, type, nullable]) => ({
+                    name: name ?? '',
+                    type: type ?? '',
+                    nullable: nullable === 'YES',
+                })),
+        )
     }
 
     function toggleDatabase(db: string) {
         if (objects.has(db)) {
             objects.delete(db)
+            requests.delete(db)
         } else {
             void loadObjects(db)
         }
@@ -119,6 +163,7 @@ ORDER BY ORDINAL_POSITION`)
         const key = objectKey(db, o)
         if (columns.has(key)) {
             columns.delete(key)
+            requests.delete(key)
         } else {
             void loadColumns(db, o)
         }
@@ -127,6 +172,7 @@ ORDER BY ORDINAL_POSITION`)
     function refresh() {
         objects.clear()
         columns.clear()
+        requests.clear()
         onRefreshDatabases()
     }
 
@@ -139,13 +185,17 @@ ORDER BY ORDINAL_POSITION`)
     async function scriptSelect(db: string, o: DbObject) {
         const cached = columns.get(objectKey(db, o))
         const cols = Array.isArray(cached) ? cached : await loadColumns(db, o)
+        if (!cols) {
+            return
+        }
         const list = cols.map(c => `    ${quoteName(c.name)}`).join(',\n')
         onScript(`SELECT\n${list}\nFROM ${fullName(db, o)}`, false)
     }
 
     async function showDefinition(db: string, o: DbObject) {
+        // OBJECT_DEFINITION reads the current database; sql_modules is per database
         const result = await query(
-            `SELECT OBJECT_DEFINITION(OBJECT_ID(${quoteString(fullName(db, o))}))`,
+            `SELECT definition FROM ${quoteName(db)}.sys.sql_modules WHERE object_id = OBJECT_ID(${quoteString(fullName(db, o))})`,
         )
         const definition = resultSets(result)[0]?.rows[0]?.[0]
         onScript(
@@ -213,7 +263,7 @@ ORDER BY ORDINAL_POSITION`)
                     </button>
                 </div>
                 {#if dbObjects === 'loading'}
-                    <div class="indent-1 text-muted small">Loading…</div>
+                    <div class="indent-1 text-muted small">{loadingText}</div>
                 {:else if dbObjects}
                     {#each FOLDERS as folder (folder.kind)}
                         {@const items = loaded.filter(
@@ -257,7 +307,7 @@ ORDER BY ORDINAL_POSITION`)
                                 </div>
                                 {#if cols === 'loading'}
                                     <div class="indent-3 text-muted small">
-                                        Loading…
+                                        {loadingText}
                                     </div>
                                 {:else if cols}
                                     {#each cols as col (col.name)}

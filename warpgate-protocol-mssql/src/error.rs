@@ -9,6 +9,8 @@ pub enum MsSqlError {
     Eof,
     #[error("target doesn't offer TLS")]
     TlsNotSupported,
+    #[error("TLS is disabled for this target, but SQL Server targets need it")]
+    TlsDisabled,
     #[error("target refused the login: {0}")]
     TargetLoginFailed(String),
     #[error("TLS setup failed: {0}")]

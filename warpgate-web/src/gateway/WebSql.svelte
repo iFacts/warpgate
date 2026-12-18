@@ -7,7 +7,7 @@
     import { handleReauthError } from 'common/reauth'
     import WebClientStatus from 'common/WebClientStatus.svelte'
     import { onDestroy, onMount } from 'svelte'
-    import type { Writable } from 'svelte/store'
+    import { get } from 'svelte/store'
     import Fa from 'svelte-fa'
     import { api, ResponseError, type WebClientSessionInfo } from './lib/api'
     import {
@@ -21,9 +21,11 @@
     import {
         type OutputItem,
         type QueryResult,
+        mayChangeDatabase,
         quoteName,
         type ResultSet,
         resultSets,
+        trackDrag,
     } from './webSql/types'
 
     interface Props {
@@ -56,9 +58,12 @@
     )
 
     let editor: SqlEditor | undefined = $state()
-    let savedText = $state<Writable<string> | null>(null)
+    let draft = $state<{ initial: string; save: (text: string) => void } | null>(
+        null,
+    )
     let running = $state(false)
-    let result = $state<QueryResult | null>(null)
+    // Raw: deep tracking of up to 5000 x N cells makes every grid click slow
+    let result = $state.raw<QueryResult | null>(null)
     let resultTab = $state<'results' | 'messages'>('results')
     const editorHeight = autosave('web-sql:editor-height', 300)[0]
 
@@ -72,10 +77,28 @@
         { items: OutputItem[]; resolve: (r: QueryResult) => void }
     >()
 
+    const failedResult = (text: string): QueryResult => ({
+        items: [{ kind: 'message', text, isError: true }],
+        hadErrors: true,
+        cancelled: false,
+        elapsedMs: 0,
+    })
+
     function runQuery(text: string): Promise<QueryResult> {
+        // The socket drops what is sent while it reconnects, so no answer would come
+        if (ws?.state !== SocketState.Connected) {
+            return Promise.resolve(failedResult('Not connected to Warpgate.'))
+        }
         const id = nextQueryId++
-        ws?.send(JSON.stringify({ type: 'query', id, sql: text }))
+        ws.send(JSON.stringify({ type: 'query', id, sql: text }))
         return new Promise(resolve => pending.set(id, { items: [], resolve }))
+    }
+
+    function failPending(text: string) {
+        for (const p of pending.values()) {
+            p.resolve(failedResult(text))
+        }
+        pending.clear()
     }
 
     function onMessage(msg: ServerMessage) {
@@ -88,6 +111,7 @@
                 }
                 if (msg.phase === 'closed') {
                     ws?.close()
+                    failPending('The session has ended.')
                 }
                 break
             }
@@ -181,7 +205,7 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
             result = await runQuery(query)
             // Like SSMS: grids if there are any, errors flagged on the Messages tab
             resultTab = resultSets(result).length ? 'results' : 'messages'
-            if (/\buse\b/i.test(query)) {
+            if (mayChangeDatabase(query)) {
                 await refreshCurrentDatabase()
             }
         } finally {
@@ -211,23 +235,12 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
     }
 
     function startSplitterDrag(e: PointerEvent) {
-        e.preventDefault()
-        const startY = e.clientY
         const startHeight = $editorHeight
-        const move = (m: PointerEvent) => {
+        trackDrag(e, (_, dy) =>
             editorHeight.set(
-                Math.min(
-                    Math.max(80, startHeight + m.clientY - startY),
-                    window.innerHeight - 200,
-                ),
-            )
-        }
-        const up = () => {
-            window.removeEventListener('pointermove', move)
-            window.removeEventListener('pointerup', up)
-        }
-        window.addEventListener('pointermove', move)
-        window.addEventListener('pointerup', up)
+                Math.min(Math.max(80, startHeight + dy), window.innerHeight - 200),
+            ),
+        )
     }
 
     async function disconnect() {
@@ -237,6 +250,8 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
         }
         window.close()
     }
+
+    let destroyed = false
 
     onMount(async () => {
         try {
@@ -252,7 +267,20 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
                 return
             }
             sessionInfo = await api.getWebSqlSession({ sessionId })
-            savedText = autosave(`web-sql:editor:${sessionInfo.targetName}`, '')[0]
+            // Per tab in sessionStorage, so two tabs on one target keep their own
+            // text; a new tab starts from the text saved last on that target
+            const targetDraft = autosave(
+                `web-sql:editor:${sessionInfo.targetName}`,
+                '',
+            )[0]
+            const tabKey = `warpgate:web-sql:editor-tab:${sessionInfo.targetName}`
+            draft = {
+                initial: sessionStorage.getItem(tabKey) ?? get(targetDraft),
+                save: text => {
+                    sessionStorage.setItem(tabKey, text)
+                    targetDraft.set(text)
+                },
+            }
         } catch (e) {
             if (await handleReauthError(e)) {
                 return
@@ -261,6 +289,10 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
             if (e instanceof ResponseError && e.response.status === 404) {
                 sessionNotFound = true
             }
+            return
+        }
+        // The page closed while the requests above ran, after onDestroy
+        if (destroyed) {
             return
         }
         ws = new ReconnectingWebSocket({
@@ -277,7 +309,16 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
         }
     })
 
-    onDestroy(() => ws?.close())
+    $effect(() => {
+        if (ws?.state === SocketState.Disconnected) {
+            failPending('Disconnected from Warpgate.')
+        }
+    })
+
+    onDestroy(() => {
+        destroyed = true
+        ws?.close()
+    })
 
     const sets = $derived(result ? resultSets(result) : [])
     const totalRows = $derived(sets.reduce((n, s) => n + s.rows.length, 0))
@@ -330,6 +371,7 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
         <nav class="explorer-pane border-end" aria-label="Object explorer">
             <Explorer
                 query={runQuery}
+                busy={running}
                 {databases}
                 onRefreshDatabases={loadDatabases}
                 onUseDatabase={useDatabase}
@@ -339,12 +381,12 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
 
         <main class="d-flex flex-column flex-grow-1 min-w-0">
             <div class="editor-pane" style:height={`${$editorHeight}px`}>
-                {#if savedText}
+                {#if draft}
                     <SqlEditor
                         bind:this={editor}
-                        initialText={$savedText ?? ''}
+                        initialText={draft.initial}
                         {schema}
-                        onChange={text => savedText?.set(text)}
+                        onChange={text => draft?.save(text)}
                         onExecute={() => execute()}
                     />
                 {/if}
@@ -390,7 +432,7 @@ GROUP BY TABLE_SCHEMA, TABLE_NAME`)
                         />
                         {#if set.truncated}
                             <div class="text-warning small mb-3">
-                                Only the first 5000 rows are shown.
+                                Only the first {set.rows.length} rows are shown.
                             </div>
                         {/if}
                     {:else}

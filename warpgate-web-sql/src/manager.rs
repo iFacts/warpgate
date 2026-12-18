@@ -31,6 +31,40 @@ use crate::session::{Query, WebSqlSession};
 const MAX_SESSIONS_PER_USER: usize = 100;
 /// Rows sent per result set; the rest is read and dropped
 const MAX_ROWS: usize = 5000;
+/// Longer values are cut, so one wide column can't fill memory
+const MAX_CELL_BYTES: usize = 64 * 1024;
+/// Output held per query until the browser takes it, also while it reconnects
+const MAX_QUERY_BYTES: usize = 32 * 1024 * 1024;
+/// Result sets and messages per query: a loop that prints would add one per turn
+const MAX_QUERY_ITEMS: usize = 10_000;
+
+/// What one query has sent so far, to stop at the limits above
+#[derive(Default)]
+struct Budget {
+    bytes: usize,
+    items: usize,
+    omitted: usize,
+}
+
+impl Budget {
+    /// Counts a result set or message. `false` if it is over a limit and dropped
+    fn take_item(&mut self, bytes: usize) -> bool {
+        if self.items >= MAX_QUERY_ITEMS || !self.take_bytes(bytes) {
+            self.omitted += 1;
+            return false;
+        }
+        self.items += 1;
+        true
+    }
+
+    fn take_bytes(&mut self, bytes: usize) -> bool {
+        if self.bytes + bytes > MAX_QUERY_BYTES {
+            return false;
+        }
+        self.bytes += bytes;
+        true
+    }
+}
 
 #[derive(Default)]
 pub struct WebSqlClientManager(ClientManager<WebSqlSession>);
@@ -52,6 +86,8 @@ enum WebSqlError {
     Timeout,
     #[error("IAM role auth is not supported for SQL Server")]
     Unsupported,
+    #[error("TLS is disabled for this target, but SQL Server targets need it")]
+    TlsDisabled,
     #[error(transparent)]
     Warpgate(#[from] WarpgateError),
 }
@@ -167,13 +203,14 @@ async fn run_target(
         let started = Instant::now();
         let mut had_errors = false;
         let mut cancelled = false;
+        let mut budget = Budget::default();
         for (batch, repeat) in split_batches(&query.sql) {
             for _ in 0..repeat {
                 info!(query = %batch, "Query");
                 let outcome = tokio::select! {
                     () = cancel.cancelled() => return Ok(()),
                     () = session.cancel_requested() => None,
-                    result = run_batch(session, &mut client, query.id, &batch) => Some(result),
+                    result = run_batch(session, &mut client, query.id, &batch, &mut budget) => Some(result),
                 };
                 match outcome {
                     Some(Ok(errors)) => had_errors |= errors,
@@ -203,6 +240,18 @@ async fn run_target(
             if cancelled {
                 break;
             }
+        }
+        if budget.omitted > 0 {
+            session
+                .push(ServerMessage::Message {
+                    query_id: query.id,
+                    text: format!(
+                        "({} more result sets and messages not shown: the query's output is over Warpgate's limit)",
+                        budget.omitted
+                    ),
+                    is_error: false,
+                })
+                .await;
         }
         session
             .push(ServerMessage::QueryDone {
@@ -267,11 +316,12 @@ async fn connect(
         password.expose_secret(),
     ));
     config.application_name("Warpgate");
-    config.encryption(match options.tls.mode {
-        TlsMode::Disabled => EncryptionLevel::NotSupported,
-        TlsMode::Preferred => EncryptionLevel::On,
-        TlsMode::Required => EncryptionLevel::Required,
-    });
+    // Like the SQL port: the whole connection is encrypted, or none is made.
+    // `disabled` would send the password in the clear
+    if options.tls.mode == TlsMode::Disabled {
+        return Err(WebSqlError::TlsDisabled);
+    }
+    config.encryption(EncryptionLevel::Required);
     // shortcut: tiberius brings its own rustls setup, so Warpgate's TLS crypto
     // level (post-quantum policy) doesn't apply to this connection yet
     if !options.tls.verify {
@@ -293,8 +343,10 @@ async fn run_batch(
     client: &mut TargetClient,
     query_id: u64,
     sql: &str,
+    budget: &mut Budget,
 ) -> Result<bool, tiberius::error::Error> {
     let mut stream = client.simple_query_with_messages(sql).await?;
+    // `None` also while the rows of a result set over the budget are skipped
     let mut current: Option<ServerMessage> = None;
     let mut had_errors = false;
     let result = loop {
@@ -308,21 +360,34 @@ async fn run_batch(
                 if let Some(done) = current.take() {
                     session.push(done).await;
                 }
-                current = Some(ServerMessage::ResultSet {
-                    query_id,
-                    columns: meta.columns().iter().map(|c| c.name().to_owned()).collect(),
-                    rows: vec![],
-                    truncated: false,
-                });
+                let columns: Vec<String> =
+                    meta.columns().iter().map(|c| c.name().to_owned()).collect();
+                if budget.take_item(columns.iter().map(String::len).sum()) {
+                    current = Some(ServerMessage::ResultSet {
+                        query_id,
+                        columns,
+                        rows: vec![],
+                        truncated: false,
+                    });
+                }
                 continue;
             }
             QueryItem::Row(row) => {
                 if let Some(ServerMessage::ResultSet {
                     rows, truncated, ..
                 }) = &mut current
+                    && !*truncated
                 {
-                    if rows.len() < MAX_ROWS {
-                        rows.push(row.into_iter().map(|cell| format_cell(&cell)).collect());
+                    let cells: Vec<Option<String>> = row
+                        .into_iter()
+                        .map(|cell| format_cell(&cell).map(clip))
+                        .collect();
+                    let bytes = cells
+                        .iter()
+                        .map(|c| size_of::<Option<String>>() + c.as_ref().map_or(0, String::len))
+                        .sum();
+                    if rows.len() < MAX_ROWS && budget.take_bytes(bytes) {
+                        rows.push(cells);
                     } else {
                         *truncated = true;
                     }
@@ -350,7 +415,11 @@ async fn run_batch(
         if let Some(done) = current.take() {
             session.push(done).await;
         }
-        session.push(message).await;
+        if let ServerMessage::Message { text, .. } = &message
+            && budget.take_item(text.len())
+        {
+            session.push(message).await;
+        }
     };
     if let Some(done) = current {
         session.push(done).await;
@@ -372,6 +441,19 @@ fn format_message(m: &QueryMessage) -> String {
         "Msg {}, Level {}, State {},{procedure} Line {}\n{}",
         m.number, m.class, m.state, m.line, m.message
     )
+}
+
+/// Cuts a value at [`MAX_CELL_BYTES`], with a marker so it doesn't pass for the whole value
+fn clip(mut value: String) -> String {
+    if value.len() > MAX_CELL_BYTES {
+        let mut end = MAX_CELL_BYTES;
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        value.truncate(end);
+        value.push_str("… (cut by Warpgate)");
+    }
+    value
 }
 
 /// `09:05:00.123` like SSMS, where `time`'s Display gives `9:05:00.123`
@@ -404,7 +486,12 @@ fn format_cell(data: &ColumnData<'static>) -> Option<String> {
         ColumnData::String(v) => v.as_ref().map(|v| v.to_string()),
         ColumnData::Guid(v) => v.map(|v| v.to_string().to_uppercase()),
         ColumnData::Binary(v) => v.as_ref().map(|v| {
-            let hex: String = v.iter().map(|b| format!("{b:02X}")).collect();
+            // One byte over what fits, so `clip` still marks the cut
+            let hex: String = v
+                .iter()
+                .take(MAX_CELL_BYTES / 2 + 1)
+                .map(|b| format!("{b:02X}"))
+                .collect();
             format!("0x{hex}")
         }),
         ColumnData::Numeric(v) => v.map(|v| v.to_string()),
@@ -487,6 +574,30 @@ mod tests {
             format_message(&message(true, "p")),
             "Msg 50000, Level 16, State 1, Procedure p, Line 3\nboom"
         );
+    }
+
+    #[test]
+    fn output_is_held_to_its_limits() {
+        let long = "é".repeat(MAX_CELL_BYTES);
+        let clipped = clip(long);
+        assert!(clipped.len() <= MAX_CELL_BYTES + 30);
+        assert!(clipped.ends_with("(cut by Warpgate)"));
+        assert_eq!(clip("x".into()), "x");
+        let binary = format_cell(&ColumnData::Binary(Some(Cow::Owned(vec![
+            0;
+            MAX_CELL_BYTES
+        ]))))
+        .map(clip)
+        .unwrap();
+        assert!(binary.ends_with("(cut by Warpgate)"));
+
+        let mut budget = Budget::default();
+        assert!((0..MAX_QUERY_ITEMS).all(|_| budget.take_item(1)));
+        assert!(!budget.take_item(1));
+        assert_eq!(budget.omitted, 1);
+        let mut budget = Budget::default();
+        assert!(budget.take_bytes(MAX_QUERY_BYTES));
+        assert!(!budget.take_bytes(1));
     }
 
     #[test]
