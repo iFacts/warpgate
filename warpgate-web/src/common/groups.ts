@@ -6,6 +6,20 @@ import { firstBy } from 'thenby'
 // never collides with a real group's ID.
 export const UNGROUPED_ID = '$ungrouped'
 
+// Synthetic group for the targets the user has starred, listed first
+export const FAVORITES_GROUP: ResolvedGroup = {
+    id: '$favorites',
+    name: 'Favorites',
+    color: BootstrapThemeColor.Warning,
+}
+
+// Synthetic group for the targets the user opened last, after the favorites
+export const RECENT_GROUP: ResolvedGroup = {
+    id: '$recent',
+    name: 'Recent',
+    color: BootstrapThemeColor.Secondary,
+}
+
 export interface ResolvedGroup {
     id: string
     name: string

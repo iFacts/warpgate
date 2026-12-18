@@ -5,6 +5,29 @@ import { api, type Info } from './api'
 
 export const serverInfo = writable<Info | undefined>(undefined)
 
+// IDs of the targets this browser has starred. They are listed first.
+export const [favoriteTargets, favoriteTargets$] = autosave<string[]>(
+    'favorite-targets',
+    [],
+)
+
+export function toggleFavoriteTarget(id: string): void {
+    favoriteTargets.update(ids =>
+        ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id],
+    )
+}
+
+const RECENT_TARGET_COUNT = 5
+
+// IDs of the targets this browser opened last, newest first
+export const [recentTargets] = autosave<string[]>('recent-targets', [])
+
+export function recordRecentTarget(id: string): void {
+    recentTargets.update(ids =>
+        [id, ...ids.filter(x => x !== id)].slice(0, RECENT_TARGET_COUNT),
+    )
+}
+
 const [openTargetsInNewTabPreference] = autosave<boolean | null>(
     'target-list:open-in-new-tab',
     null,
