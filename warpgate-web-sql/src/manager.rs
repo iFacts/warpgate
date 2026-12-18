@@ -11,6 +11,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span};
+use warpgate_common::helpers::username::fill_in_user;
 use warpgate_common::{
     DatabaseTargetAuth, Protocol, TargetMsSqlOptions, UserFacingReason, UserSessionId,
     WarpgateError,
@@ -143,7 +144,11 @@ async fn run_target(
     session.set_phase(LiveSessionPhase::Connecting).await;
     let mut client = tokio::time::timeout(
         DATABASE_TARGET_CONNECT_TIMEOUT,
-        connect(admitted.options(), services),
+        connect(
+            admitted.options().clone(),
+            &admitted.user_info().username,
+            services,
+        ),
     )
     .await
     .map_err(|_| WebSqlError::Timeout)??;
@@ -245,15 +250,15 @@ fn split_batches(sql: &str) -> Vec<(String, u32)> {
 }
 
 async fn connect(
-    options: &TargetMsSqlOptions,
+    mut options: TargetMsSqlOptions,
+    warpgate_username: &str,
     services: &Services,
 ) -> Result<TargetClient, WebSqlError> {
-    let password = match &options.auth {
-        DatabaseTargetAuth::Password(auth) => {
-            auth.password.resolve(&*services.secret_backends).await?
-        }
-        DatabaseTargetAuth::IamRole(_) => return Err(WebSqlError::Unsupported),
+    let DatabaseTargetAuth::Password(auth) = &mut options.auth else {
+        return Err(WebSqlError::Unsupported);
     };
+    fill_in_user(&mut options.username, &mut auth.password, warpgate_username)?;
+    let password = auth.password.resolve(&*services.secret_backends).await?;
     let mut config = Config::new();
     config.host(&options.host);
     config.port(options.port);

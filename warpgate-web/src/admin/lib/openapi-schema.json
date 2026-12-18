@@ -9519,7 +9519,8 @@
             "minimum": 1.0
           },
           "username": {
-            "type": "string"
+            "type": "string",
+            "description": "`{user}` here and in the field of a `secret://` password reference stands for the\nconnecting user's Warpgate username up to any `@`, so one target logs every user on\nwith their own login."
           },
           "auth": {
             "$ref": "#/components/schemas/DatabaseTargetAuth"

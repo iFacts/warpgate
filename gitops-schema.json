@@ -559,6 +559,50 @@
       "type": "object",
       "unevaluatedProperties": false
     },
+    "TargetMsSqlOptions": {
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/DatabaseTargetAuth",
+          "default": {
+            "kind": "password",
+            "password": ""
+          }
+        },
+        "default_database_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "default": "",
+          "type": "string"
+        },
+        "port": {
+          "default": 1433,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tls": {
+          "$ref": "#/$defs/Tls",
+          "default": {
+            "crypto_level": "normal",
+            "mode": "preferred",
+            "verify": true
+          }
+        },
+        "username": {
+          "default": "root",
+          "description": "`{user}` here and in the field of a `secret://` password reference stands for the\nconnecting user's Warpgate username up to any `@`, so one target logs every user on\nwith their own login.",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "unevaluatedProperties": false
+    },
     "TargetMySqlOptions": {
       "properties": {
         "auth": {
@@ -685,6 +729,18 @@
           },
           "required": [
             "rdp"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mssql": {
+              "$ref": "#/$defs/TargetMsSqlOptions"
+            }
+          },
+          "required": [
+            "mssql"
           ],
           "type": "object"
         }

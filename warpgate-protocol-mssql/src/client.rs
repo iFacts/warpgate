@@ -4,6 +4,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tracing::info;
+use warpgate_common::helpers::username::fill_in_user;
 use warpgate_common::{DatabaseTargetAuth, SecretResolver, TargetMsSqlOptions};
 use warpgate_core::{AdmittedTarget, DATABASE_TARGET_CONNECT_TIMEOUT};
 use warpgate_tls::configure_tls_connector;
@@ -36,7 +37,17 @@ async fn connect_unbounded(
     client_login: &Login7,
     secrets: &dyn SecretResolver,
 ) -> Result<(TargetStream, Vec<u8>), MsSqlError> {
-    let target = admitted.specific_target().options().clone();
+    let mut target = admitted.specific_target().options().clone();
+    let DatabaseTargetAuth::Password(auth) = &mut target.auth else {
+        return Err(MsSqlError::Protocol(
+            "IAM role auth is not supported for SQL Server".into(),
+        ));
+    };
+    fill_in_user(
+        &mut target.username,
+        &mut auth.password,
+        &admitted.user_info().username,
+    )?;
     let mut stream = TcpStream::connect((target.host.as_str(), target.port)).await?;
     stream.set_nodelay(true)?;
 
@@ -82,14 +93,7 @@ async fn connect_unbounded(
     stream.get_mut().0.handshake_done();
     info!("Target connection upgraded to TLS");
 
-    let password = match &target.auth {
-        DatabaseTargetAuth::Password(auth) => auth.password.resolve(secrets).await?,
-        DatabaseTargetAuth::IamRole(_) => {
-            return Err(MsSqlError::Protocol(
-                "IAM role auth is not supported for SQL Server".into(),
-            ));
-        }
-    };
+    let password = auth.password.resolve(secrets).await?;
     let database = Some(client_login.database())
         .filter(|d| !d.is_empty())
         .or_else(|| target.default_database_name.clone());
